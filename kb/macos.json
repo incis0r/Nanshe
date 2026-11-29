@@ -14,13 +14,21 @@
    "tech": "Nagłówek Mach-O (sygnatura 0xfeedfacf albo 0xfeedface z poprawnym typem procesora i pliku) na początku strony w regionie bez pliku; nagłówki PE i ELF są szukane tak samo jak na innych systemach."
   },
   "THR-PRIV": {
-   "tech": "Na macOS skaner nie zbiera jeszcze adresów wątków, więc ta cecha nie jest tu zgłaszana; opis dotyczy wyników z innych źródeł."
+   "tech": "Na macOS (Apple Silicon) skaner czyta rejestry wątków bez zatrzymywania procesu i dla wątków czekających w wywołaniu jądra przechodzi stos po łańcuchu ramek. Cecha jest zgłaszana, gdy któryś adres powrotu leży w pamięci bez pliku. Adresów startu wątków macOS nie udostępnia, więc ta część cechy tu nie występuje."
   },
   "IMG-MOD": {
-   "tech": "Na macOS skaner nie porównuje jeszcze kodu w pamięci z plikiem na dysku, więc ta cecha nie jest tu zgłaszana; opis dotyczy wyników z innych źródeł."
+   "tech": "Na macOS skaner sprawdza regiony kodu z pliku, w których jądro wykazuje strony zapisane przez proces (prywatne kopie stron pliku), i porównuje ich treść z plikiem na dysku, o ile to nadal ten sam plik (urządzenie i i-węzeł). Bibliotek systemowych ze wspólnej pamięci (dyld shared cache) to nie dotyczy: ich zmieniona strona jest zgłaszana jako wykonywalna pamięć bez pliku (X-PRIV)."
   },
   "SHC": {
    "tech": "Wyszukiwanie w regionach wykonywalnych bez pliku: na arm64 instrukcja svc #0x80 (bezpośrednie wywołanie jądra, którego programy używają tylko przez bibliotekę systemową), na x86_64 te same wzorce co na innych systemach."
+  },
+  "X-TMP": {
+   "name": "kod z katalogu tymczasowego",
+   "en": "executable mapping of a file that lives in a temporary directory shared by all users, such as /private/tmp or /Users/Shared (macOS); a program started from there also triggers it",
+   "meaning": "Program uruchamia kod z pliku leżącego w katalogu tymczasowym wspólnym dla wszystkich użytkowników (np. /tmp, /Users/Shared).",
+   "why": "Katalogi tymczasowe to pierwsze miejsce, do którego atakujący zapisuje pobrane narzędzia, bo nie wymagają uprawnień. Zwykłe programy stamtąd nie działają.",
+   "attack": [],
+   "tech": "Wykonywalne mapowanie pliku z /private/tmp, /private/var/tmp albo /Users/Shared. Katalog tymczasowy użytkownika (/private/var/folders) nie jest na liście: stamtąd system uruchamia programy pobrane z sieci przy pierwszym starcie i działają programy aktualizujące."
   }
  },
  "combos": [
@@ -91,6 +99,32 @@
     "do": "Zdeasembluj kod przed adresem z opisu znaleziska (adres po znaku @); w miejsce ADDRESS wstaw ten adres (wymaga lldb i uprawnień root, zatrzymuje proces na chwilę)",
     "cmd": "sudo lldb -p {pid} --batch -o \"disassemble --start-address ADDRESS-32 --count 12\" -o detach",
     "look": "Szukaj pary: mov x16 z liczbą (numer wywołania), a kilka instrukcji dalej svc #0x80. Numer mówi, o co kod prosi jądro: 59 to uruchomienie programu (execve), 97 i 98 to utworzenie i nawiązanie połączenia sieciowego, 74 to zmiana uprawnień pamięci. Programy na macOS wywołują jądro przez bibliotekę systemową, więc taka para w pamięci bez pliku jest nietypowa także w programie z kompilatorem JIT. Niegroźne wyjaśnienie to narzędzie, które celowo buduje własne wywołania jądra, np. emulator albo program zabezpieczający. W pozostałych przypadkach zapisz region do pliku (kroki ogólne) i przekaż go do analizy."
+   }
+  ],
+  "THR-PRIV": [
+   {
+    "do": "Zobacz stosy wywołań wszystkich wątków procesu (próbkowanie przez sekundę, bez zatrzymywania procesu; dla procesu innego użytkownika dodaj sudo)",
+    "cmd": "sample {pid} 1 -file /dev/stdout 2>/dev/null | sed -n '/^Call graph:/,/^Total number/p'",
+    "look": "Każdy wątek to drzewo wierszy: nazwa funkcji, w nawiasie plik, z którego pochodzi, i adres w nawiasach kwadratowych. Niegroźny przypadek: wszystkie wiersze mają nazwę pliku (program, biblioteka z /usr/lib albo /System). Niepokoić powinien wiersz \"??? (in <unknown binary>)\" z adresem leżącym w zakresie regionu ze znaleziska: wątek wywołał funkcję systemową z kodu, który nie pochodzi z żadnego pliku. W programie z kompilatorem JIT (przeglądarka, Node.js, Java) takie wiersze są zwykłe; w innym programie zapisz region do pliku (kroki ogólne). Pusty wynik oznacza proces chroniony przez system."
+   }
+  ],
+  "IMG-MOD": [
+   {
+    "do": "Sprawdź w mapie pamięci, czy strony tego kodu zostały zapisane",
+    "cmd": "vmmap {pid} | grep -i {start_plain}",
+    "look": "Wiersz ma w nawiasie kwadratowym cztery rozmiary: cały region, część obecną w pamięci, część zapisaną i część w pliku wymiany, a dalej uprawnienia bieżące i maksymalne. Kod niezmieniony ma trzeci rozmiar 0K i uprawnienia r-x/r-x. Trzeci rozmiar większy od zera albo uprawnienia maksymalne rwx oznaczają, że proces dostał prawo zapisu do tego kodu i go użył: tak działają debugery i narzędzia podpinające funkcje, ale też wstrzyknięty kod zmieniający działanie programu."
+   },
+   {
+    "do": "Sprawdź, czy plik na dysku jest nienaruszony, wstawiając w miejsce FILE ścieżkę pliku z tabeli regionu pamięci",
+    "cmd": "codesign --verify --strict --verbose=2 FILE",
+    "look": "Wiersze \"valid on disk\" i \"satisfies its Designated Requirement\" oznaczają, że plik zgadza się ze swoim podpisem, czyli zmiana jest tylko w pamięci tego procesu. Komunikat o błędzie oznacza, że zmieniono także plik albo że plik nie ma podpisu. Liczbę zmienionych bajtów i adres pierwszego podaje opis znaleziska; pojedyncze bajty na początku funkcji to zwykle skok w inne miejsce pamięci (przekierowanie funkcji)."
+   }
+  ],
+  "X-TMP": [
+   {
+    "do": "Sprawdź właściciela, datę, skrót i podpis pliku, wstawiając w miejsce FILE ścieżkę pliku z tabeli regionu pamięci",
+    "cmd": "ls -l@ FILE ; shasum -a 256 FILE ; codesign -dv FILE 2>&1 | grep -E \"Identifier|Signature|TeamIdentifier\"",
+    "look": "Pierwszy wiersz podaje właściciela i datę pliku, pod nim atrybuty rozszerzone (com.apple.quarantine oznacza plik pobrany z sieci), dalej skrót (64 znaki szesnastkowe) i podpis. Niegroźny przypadek: plik należy do użytkownika, który świadomie uruchomił program instalacyjny albo własną kompilację, a data pasuje do tej czynności. Niepokoić powinien podpis \"Signature=adhoc\" bez TeamIdentifier przy programie, którego nikt nie uruchamiał świadomie, data zbieżna z podejrzewanym incydentem lub skrót oznaczony w bazie reputacji plików jako złośliwy: wtedy skopiuj plik jako dowód, zanim zniknie."
    }
   ]
  },

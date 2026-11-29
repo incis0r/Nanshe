@@ -14,13 +14,21 @@
    "tech": "Mach-O header (magic 0xfeedfacf or 0xfeedface with a valid CPU and file type) at the start of a page in a region without a file; PE and ELF headers are searched for as on other systems."
   },
   "THR-PRIV": {
-   "tech": "On macOS the scanner does not collect thread addresses yet, so this characteristic is not raised here; the description applies to results from other sources."
+   "tech": "On macOS (Apple Silicon) the scanner reads thread registers without stopping the process and, for threads waiting in a kernel call, walks the stack along the chain of frames. The characteristic is raised when a return address lies in memory not backed by a file. macOS does not expose thread start addresses, so that part of the characteristic does not occur here."
   },
   "IMG-MOD": {
-   "tech": "On macOS the scanner does not compare code in memory with the file on disk yet, so this characteristic is not raised here; the description applies to results from other sources."
+   "tech": "On macOS the scanner examines regions of code from a file in which the kernel reports pages written by the process (private copies of file pages) and compares their contents with the file on disk, provided it is still the same file (device and inode). This does not cover system libraries from the shared memory (dyld shared cache): a changed page of theirs is reported as executable memory without a file (X-PRIV)."
   },
   "SHC": {
    "tech": "Search in executable regions without a file: on arm64 the svc #0x80 instruction (a direct system call, which programs normally make only through the system library), on x86_64 the same patterns as on other systems."
+  },
+  "X-TMP": {
+   "name": "code from a temporary directory",
+   "en": "executable mapping of a file that lives in a temporary directory shared by all users, such as /private/tmp or /Users/Shared (macOS); a program started from there also triggers it",
+   "meaning": "The program runs code from a file in a temporary directory shared by all users (for example /tmp, /Users/Shared).",
+   "why": "Temporary directories are the first place an attacker writes downloaded tools to, because no privileges are needed. Ordinary programs do not run from there.",
+   "attack": [],
+   "tech": "Executable mapping of a file from /private/tmp, /private/var/tmp or /Users/Shared. The per-user temporary directory (/private/var/folders) is not on the list: the system runs programs downloaded from the network from there on first start, and updaters run there."
   }
  },
  "combos": [
@@ -91,6 +99,32 @@
     "do": "Disassemble the code before the address from the finding description (the address after the @ sign); replace ADDRESS with that address (needs lldb and root privileges, pauses the process briefly)",
     "cmd": "sudo lldb -p {pid} --batch -o \"disassemble --start-address ADDRESS-32 --count 12\" -o detach",
     "look": "Look for a pair: mov x16 with a number (the call number) followed a few instructions later by svc #0x80. The number says what the code asks the kernel for: 59 starts a program (execve), 97 and 98 create and open a network connection, 74 changes memory permissions. Programs on macOS call the kernel through the system library, so such a pair in memory with no file is unusual even in a program with a JIT compiler. A benign explanation is a tool that builds its own system calls on purpose, for example an emulator or a security product. Otherwise save the region to a file (general steps) and hand it over for analysis."
+   }
+  ],
+  "THR-PRIV": [
+   {
+    "do": "See the call stacks of all threads of the process (sampling for one second, without stopping the process; add sudo for a process of another user)",
+    "cmd": "sample {pid} 1 -file /dev/stdout 2>/dev/null | sed -n '/^Call graph:/,/^Total number/p'",
+    "look": "Each thread is a tree of lines: function name, in parentheses the file it comes from, and the address in square brackets. Benign case: every line has a file name (the program, a library from /usr/lib or /System). A line \"??? (in <unknown binary>)\" with an address inside the region from the finding should worry you: the thread called a system function from code that does not come from any file. In a program with a JIT compiler (browser, Node.js, Java) such lines are ordinary; in another program save the region to a file (general steps). An empty result means a process protected by the system."
+   }
+  ],
+  "IMG-MOD": [
+   {
+    "do": "Check in the memory map whether the pages of this code were written",
+    "cmd": "vmmap {pid} | grep -i {start_plain}",
+    "look": "The line has four sizes in square brackets: the whole region, the part present in memory, the part written and the part in the swap file, followed by the current and maximum permissions. Unchanged code has the third size 0K and permissions r-x/r-x. A third size above zero or maximum permissions rwx mean the process obtained the right to write to this code and used it: debuggers and function hooking tools work this way, and so does injected code that changes the behaviour of the program."
+   },
+   {
+    "do": "Check whether the file on disk is intact, replacing FILE with the file path from the memory region table",
+    "cmd": "codesign --verify --strict --verbose=2 FILE",
+    "look": "The lines \"valid on disk\" and \"satisfies its Designated Requirement\" mean the file matches its signature, so the change exists only in the memory of this process. An error message means the file was changed too or has no signature. The number of changed bytes and the address of the first one are in the description of the finding; single bytes at the start of a function are usually a jump to another place in memory (a function redirection)."
+   }
+  ],
+  "X-TMP": [
+   {
+    "do": "Check the owner, date, hash and signature of the file, replacing FILE with the file path from the memory region table",
+    "cmd": "ls -l@ FILE ; shasum -a 256 FILE ; codesign -dv FILE 2>&1 | grep -E \"Identifier|Signature|TeamIdentifier\"",
+    "look": "The first line gives the owner and date of the file, below it the extended attributes (com.apple.quarantine marks a file downloaded from the network), then the hash (64 hexadecimal characters) and the signature. Benign case: the file belongs to a user who knowingly ran an installer or their own build, and the date fits that action. \"Signature=adhoc\" without a TeamIdentifier on a program nobody started knowingly, a date matching the suspected incident, or a hash marked as malicious in a file reputation database should worry you: copy the file as evidence before it disappears."
    }
   ]
  },
