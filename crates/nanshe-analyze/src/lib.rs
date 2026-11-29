@@ -3,6 +3,7 @@
 
 pub mod detectors;
 pub mod entropy;
+pub mod fpwalk;
 pub mod unwind;
 
 use nanshe_core::*;
@@ -194,6 +195,7 @@ fn proc_traits(cfg: &Config, info: &SourceInfo, regions: &[Region]) -> ProcTrait
 /// w regionie własnego stosu wątku to ślad nieudanego odwinięcia i jest liczony jako porzucony.
 fn stack_returns(src: &dyn MemorySource, info: &SourceInfo, regions: &[Region], allocs: &[Allocation]) -> (Vec<ThreadInfo>, Option<StackStats>) {
     use unwind::Outcome;
+    if info.os == "macos" && info.arch == "aarch64" { return frame_returns(src, regions); }
     if info.os != "windows" || info.arch != "x86_64" { return (Vec::new(), None); }
     let set = src.thread_regs();
     if set.regs.is_empty() && set.unread == 0 { return (Vec::new(), None); }
@@ -224,6 +226,39 @@ fn stack_returns(src: &dyn MemorySource, info: &SourceInfo, regions: &[Region], 
         let again = src.thread_regs().regs;
         for (t, addr) in done {
             if !again.iter().any(|n| n.tid == t.tid && n.rip == t.rip && n.gpr[4] == t.gpr[4]) { drop(&mut st, "moved", 1); continue; }
+            match addr { Some(addr) => { st.foreign += 1; found.push(ThreadInfo { tid: t.tid, addr }); } None => st.complete += 1 }
+        }
+    }
+    (found, Some(st))
+}
+/// To samo dla macOS arm64: stos przechodzony po łańcuchu ramek (`fpwalk`). Liczą się wątki stojące tuż za
+/// `svc #0x80` w kodzie z pliku, których adres instrukcji i wskaźnik stosu są takie same przed przejściem i po nim.
+fn frame_returns(src: &dyn MemorySource, regions: &[Region]) -> (Vec<ThreadInfo>, Option<StackStats>) {
+    use fpwalk::Walk;
+    let set = src.thread_frames();
+    if set.regs.is_empty() && set.unread == 0 { return (Vec::new(), None); }
+    let first = set.regs;
+    let mem = |a: u64, b: &mut [u8]| src.read_exact_at(a, b);
+    let region_of = |a: u64| fpwalk::region_at(regions, a).map(|r| r.base);
+    let mut st = StackStats { threads: first.len() as u32, unread: set.unread, ..Default::default() };
+    let drop = |st: &mut StackStats, why: &str, n: u32| { if n > 0 { st.abandoned += n; *st.reasons.entry(why.to_string()).or_insert(0) += n; } };
+    drop(&mut st, "thread-limit", first.len().saturating_sub(MAX_UNWIND_THREADS) as u32);
+    let mut done: Vec<(&FrameRegs, Option<u64>)> = Vec::new();
+    for t in first.iter().take(MAX_UNWIND_THREADS) {
+        match fpwalk::walk(&mem, regions, t) {
+            Walk::NotWaiting => continue,
+            Walk::Complete { .. } => done.push((t, None)),
+            // adres powrotu w regionie własnego stosu wątku to ślad uszkodzonego łańcucha, nie kod
+            Walk::Foreign { addr, .. } => if region_of(addr) == region_of(t.sp) { drop(&mut st, "own-stack", 1) } else { done.push((t, Some(addr))) },
+            Walk::Abandoned(why) => drop(&mut st, why, 1),
+        }
+        st.waiting += 1;
+    }
+    let mut found = Vec::new();
+    if !done.is_empty() {
+        let again = src.thread_frames().regs;
+        for (t, addr) in done {
+            if !again.iter().any(|n| n.tid == t.tid && n.pc == t.pc && n.sp == t.sp) { drop(&mut st, "moved", 1); continue; }
             match addr { Some(addr) => { st.foreign += 1; found.push(ThreadInfo { tid: t.tid, addr }); } None => st.complete += 1 }
         }
     }
@@ -688,6 +723,98 @@ mod tests {
         }
         assert!(thr(&Lin(Stacked::new("r-x"))).is_empty());
         assert_eq!(scan_source(&Lin(Stacked::new("r-x")), &cfg).stacks, None);
+    }
+
+    /// Proces macOS arm64: biblioteka z pliku (wejście do jądra pod LIB+0x100), stos wątku i region bez pliku.
+    struct MacStack { target_prot: &'static str, jit: bool, ret: u64, moved: bool, unread: u32, calls: std::cell::Cell<u32> }
+    impl MacStack {
+        const LIB: u64 = 0x1_8000_0000;
+        const STACK: u64 = 0x1_6000_0000;
+        const TARGET: u64 = 0x1_0400_0000;
+        fn new(target_prot: &'static str) -> Self { MacStack { target_prot, jit: false, ret: Self::TARGET + 0x180, moved: false, unread: 0, calls: Default::default() } }
+    }
+    impl MemorySource for MacStack {
+        fn info(&self) -> SourceInfo { SourceInfo { os: "macos".into(), arch: "aarch64".into(), pid: Some(7), name: Some("app".into()), source_type: "live".into(),
+            exe: Some("/Applications/App.app/Contents/MacOS/app".into()), exe_deleted: false, exe_verified: false } }
+        fn regions(&self) -> Result<Vec<Region>> {
+            Ok(vec![reg(Self::TARGET, 0x4000, self.target_prot, RegionKind::Private, None), reg(Self::STACK, 0x4000, "rw-", RegionKind::Stack, None),
+                reg(Self::LIB, 0x4000, "r-x", RegionKind::Mapped, Some("/usr/lib/libx.dylib"))])
+        }
+        fn read_at(&self, a: u64, b: &mut [u8]) -> Result<usize> {
+            // biblioteka: rozkazy nop z jednym svc #0x80; stos: dwie ramki, druga wraca pod `ret`; cel: nop
+            let nop = [0x1f, 0x20, 0x03, 0xd5];
+            for (i, x) in b.iter_mut().enumerate() {
+                let at = a + i as u64;
+                *x = if (Self::LIB + 0x100..Self::LIB + 0x104).contains(&at) { fpwalk::SVC_80[(at - Self::LIB - 0x100) as usize] }
+                    else if (Self::STACK..Self::STACK + 0x4000).contains(&at) {
+                        let o = at - Self::STACK;
+                        let word = |v: u64, base: u64| v.to_le_bytes()[(o - base) as usize];
+                        match o { 0x100..=0x107 => word(Self::STACK + 0x140, 0x100), 0x108..=0x10f => word(Self::LIB + 0x300, 0x108),
+                            0x140..=0x147 => 0, 0x148..=0x14f => word(self.ret, 0x148), _ => 0 }
+                    } else { nop[(at & 3) as usize] };
+            }
+            Ok(b.len())
+        }
+        fn thread_frames(&self) -> nanshe_core::FrameSet {
+            let n = self.calls.get(); self.calls.set(n + 1);
+            let sp = Self::STACK + 0x80 + if self.moved && n > 0 { 0x10 } else { 0 };
+            nanshe_core::FrameSet { regs: vec![nanshe_core::FrameRegs { tid: 31, pc: Self::LIB + 0x104, lr: Self::LIB + 0x200, fp: Self::STACK + 0x100, sp }], unread: self.unread }
+        }
+        fn jit_evidence(&self) -> Option<String> { self.jit.then(|| "jit:test".to_string()) }
+    }
+
+    #[test]
+    fn macos_stack_of_a_waiting_thread_returning_to_memory_without_a_file_is_reported() {
+        let cfg = Config::default();
+        let thr = |s: &dyn MemorySource| scan_source(s, &cfg).regions.into_iter().flat_map(|r| r.findings).filter(|f| f.tag == "THR-PRIV").collect::<Vec<_>>();
+        let f = thr(&MacStack::new("r-x"));
+        assert_eq!(f.len(), 1);
+        assert_eq!((f[0].addr, f[0].weight), (MacStack::TARGET + 0x180, 40));
+        assert!(f[0].reason.contains("wątek 31") && f[0].reason.contains("wraca do kodu"), "{}", f[0].reason);
+        let f = thr(&MacStack::new("rw-"));
+        assert!(f.len() == 1 && f[0].reason.contains("nie jest wykonywalna"), "{f:?}");
+        // dowód z systemu na dozwolony JIT: powrót do kodu bez pliku jest zwykły, do pamięci niewykonywalnej nie
+        assert!(thr(&MacStack { jit: true, ..MacStack::new("r-x") }).is_empty());
+        assert_eq!(thr(&MacStack { jit: true, ..MacStack::new("rw-") }).len(), 1);
+        // kontrole
+        assert!(thr(&MacStack { ret: MacStack::LIB + 0x400, ..MacStack::new("r-x") }).is_empty(), "stos wraca tylko do kodu z pliku");
+        assert!(thr(&MacStack { moved: true, ..MacStack::new("r-x") }).is_empty(), "rejestry zmieniły się w czasie przejścia");
+        assert!(thr(&MacStack { ret: MacStack::STACK + 0x2000, ..MacStack::new("r-x") }).is_empty(), "adres w regionie własnego stosu");
+        let stats = |s: &dyn MemorySource| { let t = scan_source(s, &cfg).stacks.unwrap(); (t.threads, t.unread, t.waiting, t.complete, t.foreign, t.abandoned, t.reasons.into_iter().collect::<Vec<_>>()) };
+        let why = |k: &str| vec![(k.to_string(), 1u32)];
+        assert_eq!(stats(&MacStack::new("r-x")), (1, 0, 1, 0, 1, 0, vec![]));
+        assert_eq!(stats(&MacStack { ret: MacStack::LIB + 0x400, ..MacStack::new("r-x") }), (1, 0, 1, 1, 0, 0, vec![]));
+        assert_eq!(stats(&MacStack { moved: true, ..MacStack::new("r-x") }), (1, 0, 1, 0, 0, 1, why("moved")));
+        assert_eq!(stats(&MacStack { ret: MacStack::STACK + 0x2000, ..MacStack::new("r-x") }), (1, 0, 1, 0, 0, 1, why("own-stack")));
+        assert_eq!(stats(&MacStack { ret: 0x10, ..MacStack::new("r-x") }), (1, 0, 1, 0, 0, 1, why("outside-map")));
+        assert_eq!(stats(&MacStack { unread: 3, ..MacStack::new("r-x") }).1, 3);
+        // tylko macOS arm64: te same dane w procesie Linuksa nie są oceniane
+        struct Lin(MacStack);
+        impl MemorySource for Lin {
+            fn info(&self) -> SourceInfo { SourceInfo { os: "linux".into(), ..self.0.info() } }
+            fn regions(&self) -> Result<Vec<Region>> { self.0.regions() }
+            fn read_at(&self, a: u64, b: &mut [u8]) -> Result<usize> { self.0.read_at(a, b) }
+            fn thread_frames(&self) -> nanshe_core::FrameSet { self.0.thread_frames() }
+        }
+        assert_eq!(scan_source(&Lin(MacStack::new("r-x")), &cfg).stacks, None);
+    }
+
+    #[test]
+    fn x_tmp_on_macos_flags_code_mapped_from_shared_temporary_directories() {
+        let cfg = Config::default();
+        struct Mac(Region);
+        impl MemorySource for Mac {
+            fn info(&self) -> SourceInfo { SourceInfo { os: "macos".into(), arch: "aarch64".into(), pid: Some(7), name: Some("app".into()), source_type: "live".into(), exe: None, exe_deleted: false, exe_verified: false } }
+            fn regions(&self) -> Result<Vec<Region>> { Ok(vec![self.0.clone()]) }
+            fn read_at(&self, _a: u64, b: &mut [u8]) -> Result<usize> { for (i, x) in b.iter_mut().enumerate() { *x = [0x1f, 0x20, 0x03, 0xd5][i & 3]; } Ok(b.len()) }
+        }
+        let run = |path: &str, prot: &str| tags(&scan_source(&Mac(reg(0x1_0000_0000, 16384, prot, RegionKind::Mapped, Some(path))), &cfg));
+        for path in ["/private/tmp/x.dylib", "/private/var/tmp/x", "/Users/Shared/x.dylib", "/tmp/x"] { assert_eq!(run(path, "r-x"), ["X-TMP"], "{path}"); }
+        assert!(run("/private/tmp/x.dylib", "r--").is_empty(), "bez prawa wykonania");
+        assert!(run("/usr/lib/dyld", "r-x").is_empty());
+        assert!(run("/private/var/folders/ab/cd/T/AppTranslocation/X/d/App.app/Contents/MacOS/App", "r-x").is_empty(), "katalog tymczasowy użytkownika nie jest na liście");
+        assert!(run("/Users/jan/Applications/x", "r-x").is_empty());
+        assert!(run("/var/lock/x", "r-x").is_empty(), "lista Linuksa nie obowiązuje na macOS");
     }
 
     #[test]

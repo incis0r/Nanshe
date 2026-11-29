@@ -19,6 +19,10 @@ fn is_memfd(r: &Region) -> bool {
 /// Katalogi zapisywalne dla wszystkich (sticky), w których wykonywalne mapowanie pliku jest
 /// rozpoznanym wskaźnikiem: utwardzanie (CIS) montuje je `noexec` właśnie z tego powodu.
 const WORLD_WRITABLE_DIRS: [&str; 8] = ["/tmp/", "/var/tmp/", "/dev/shm/", "/run/shm/", "/run/user/", "/var/lock/", "/run/lock/", "/dev/mqueue/"];
+/// To samo na macOS (jądro podaje ścieżki bez dowiązania /tmp). Katalog tymczasowy użytkownika
+/// (/private/var/folders) celowo nie jest na liście: stamtąd system uruchamia programy pobrane z sieci
+/// (przeniesienie aplikacji przy pierwszym uruchomieniu) i działają programy aktualizujące.
+const MAC_WORLD_WRITABLE_DIRS: [&str; 4] = ["/private/tmp/", "/private/var/tmp/", "/tmp/", "/Users/Shared/"];
 fn is_kernel_special(r: &Region) -> bool {
     matches!(r.label.as_deref(), Some("[vdso]") | Some("[vvar]") | Some("[vsyscall]") | Some("[vvar_vclock]") | Some("[sigpage]") | Some("[vectors]") | Some("[uprobes]"))
 }
@@ -145,7 +149,7 @@ struct XTmp;
 const WIN_TEMP_DIRS: [&str; 5] = ["\\appdata\\local\\temp\\", "\\appdata\\locallow\\temp\\", "\\windows\\temp\\", "\\users\\public\\", "\\$recycle.bin\\"];
 impl Detector for XTmp {
     fn id(&self) -> &'static str { "x-tmp" }
-    fn applies(&self, i: &nanshe_core::SourceInfo) -> bool { i.os == "linux" || i.os == "windows" }
+    fn applies(&self, i: &nanshe_core::SourceInfo) -> bool { i.os == "linux" || i.os == "windows" || i.os == "macos" }
     fn scan(&self, r: &Region, _d: &[u8], ctx: &Ctx) -> Vec<Finding> {
         let Some(b) = r.backing.as_deref() else { return vec![] };
         if !r.is_x() { return vec![]; }
@@ -158,8 +162,9 @@ impl Detector for XTmp {
                     trf!("kod modułu załadowanego z katalogu tymczasowego ({b})", "code of a module loaded from a temporary directory ({b})"))]
             } else { vec![] };
         }
+        let dirs: &[&str] = if ctx.info.os == "macos" { &MAC_WORLD_WRITABLE_DIRS } else { &WORLD_WRITABLE_DIRS };
         if r.kind == RegionKind::Mapped && !r.backing_deleted && !is_memfd(r)
-            && WORLD_WRITABLE_DIRS.iter().any(|d| b.starts_with(d)) {
+            && dirs.iter().any(|d| b.starts_with(d)) {
             vec![ctx.finding(self.id(), "X-TMP", r, r.base, r.size, 30,
                 trf!("wykonywalne mapowanie pliku z katalogu zapisywalnego dla wszystkich ({b})", "executable mapping of a file from a world-writable directory ({b})"))]
         } else { vec![] }
@@ -181,7 +186,7 @@ impl Detector for ThrPriv {
     }
 }
 
-/// Wątek czeka w jądrze, a jego stos wywołań wraca do pamięci bez pliku (Windows x64). Dwa przypadki:
+/// Wątek czeka w jądrze, a jego stos wywołań wraca do pamięci bez pliku (Windows x64, macOS arm64). Dwa przypadki:
 /// pamięć wykonywalna (działający kod bez pliku, także gdy wątek przejęto, a adres startu jest
 /// legalny) i pamięć niewykonywalna (kod ukryty na czas uśpienia: uprawnienia zdjęte, treść
 /// zaszyfrowana). W procesie z rozpoznanym środowiskiem JIT powrót do pamięci wykonywalnej jest
@@ -189,7 +194,7 @@ impl Detector for ThrPriv {
 struct StkPriv;
 impl Detector for StkPriv {
     fn id(&self) -> &'static str { "stk-priv" }
-    fn applies(&self, i: &nanshe_core::SourceInfo) -> bool { i.os == "windows" }
+    fn applies(&self, i: &nanshe_core::SourceInfo) -> bool { i.os == "windows" || i.os == "macos" }
     fn scan(&self, r: &Region, _d: &[u8], ctx: &Ctx) -> Vec<Finding> {
         if ctx.returns.is_empty() || r.backing.is_some() { return vec![]; }
         if r.is_x() && ctx.allow.is_some() { return vec![]; }

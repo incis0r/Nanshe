@@ -749,6 +749,87 @@ mod imp {
         staged(&d);
     }
 
+    /// Program uruchomiony z katalogu tymczasowego wspólnego dla wszystkich użytkowników: próbka kopiuje własny
+    /// plik do /private/tmp i zastępuje się tą kopią (ten sam numer procesu). Na Apple Silicon system nie pozwala
+    /// zmapować z prawem wykonania pliku bez podpisu, więc zwykłe mapowanie dowolnego pliku nie wchodzi w grę.
+    /// Kopia zostaje na dysku do końca próbki; sprząta ją skrypt testów.
+    fn rx_file(secs: u64) -> ! {
+        use std::os::unix::process::CommandExt;
+        let path = format!("/private/tmp/ns-rxfile-{}", std::process::id());
+        std::fs::copy(std::env::current_exe().expect("własny plik"), &path).expect("kopia");
+        let e = std::process::Command::new(&path).arg("clean").arg(secs.to_string()).stdout(std::process::Stdio::null()).exec();
+        panic!("exec: {e}");
+    }
+
+    /// Strony w segmencie kodu własnego programu, których nic nie wykonuje: cel próbek `patch` i `touch`.
+    #[used]
+    #[link_section = "__TEXT,__nspad"]
+    static PAD: [u8; 3 * 16384] = [0x1f; 3 * 16384];
+
+    extern "C" {
+        static mach_task_self_: u32;
+        fn mach_vm_protect(task: u32, address: u64, size: u64, set_maximum: i32, new_protection: i32) -> i32;
+    }
+
+    /// Zapis do strony kodu własnego pliku programu (wypełnienie, którego nic nie wykonuje). `change`: zmienia
+    /// jeden bajt; w przeciwnym razie zapisuje ten sam bajt (strona staje się prywatną kopią bez zmiany treści).
+    /// Prawo zapisu do kodu z pliku daje tylko zmiana ochrony z kopią przy zapisie (tak robią debugery).
+    fn patch_code(change: bool) {
+        const VM_PROT_COPY: i32 = 0x10;
+        let page = (PAD.as_ptr() as usize + 16384) & !16383;
+        // SAFETY: strona leży w całości w tablicy PAD; nic jej nie wykonuje ani nie czyta poza tą funkcją.
+        unsafe {
+            let k = mach_vm_protect(mach_task_self_, page as u64, 16384, 0, libc::PROT_READ | libc::PROT_WRITE | VM_PROT_COPY);
+            assert_eq!(k, 0, "mach_vm_protect (zapis)");
+            let at = (page + 0x100) as *mut u8;
+            let b = std::ptr::read_volatile(at);
+            std::ptr::write_volatile(at, if change { b ^ 0xff } else { b });
+            let k = mach_vm_protect(mach_task_self_, page as u64, 16384, 0, libc::PROT_READ | libc::PROT_EXEC);
+            assert_eq!(k, 0, "mach_vm_protect (wykonanie)");
+        }
+    }
+
+    // Wejście w `sleep` z podmienionym adresem powrotu: funkcja wpisuje do rejestru powrotu wartość z x0
+    // i skacze do `sleep` (x1) z najdłuższym czasem. `sleep` nie wraca w czasie życia próbki, więc pod
+    // podstawiony adres nic nie skacze; na stosie zostaje ramka "wywołania z tego adresu".
+    #[cfg(target_arch = "aarch64")]
+    core::arch::global_asm!(".globl _ns_park", ".p2align 2", "_ns_park:", "mov x30, x0", "mov w0, #0x7fffffff", "br x1");
+    #[cfg(target_arch = "aarch64")]
+    extern "C" { fn ns_park(fake_return: usize, sleep: usize) -> !; }
+
+    /// Wątek czekający w jądrze, którego stos wywołań wraca do pamięci bez pliku. `masked`: region jest
+    /// niewykonywalny i wypełniony szumem (kod ukryty na czas uśpienia); inaczej R-X z kodem o niskiej entropii.
+    #[cfg(target_arch = "aarch64")]
+    fn stack_return(masked: bool) {
+        let p = if masked {
+            let d = noise(16384);
+            let p = anon(16384, libc::PROT_READ | libc::PROT_WRITE, 0);
+            // SAFETY: świeże mapowanie tej wielkości z prawem zapisu.
+            unsafe { std::ptr::copy_nonoverlapping(d.as_ptr(), p, d.len()) };
+            p
+        } else { staged(&[0x1f, 0x20, 0x03, 0xd5].repeat(4096)) };
+        let fake = p as usize + 0x180;
+        // SAFETY: ns_park nie wraca w czasie życia próbki, więc podstawiony adres powrotu nie jest używany.
+        std::thread::spawn(move || unsafe { ns_park(fake, libc::sleep as *const () as usize) });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    fn stack_return(_masked: bool) { eprintln!("próbka tylko dla arm64"); std::process::exit(2); }
+
+    /// Ślady poza pamięcią, które skan ma zebrać: gniazdo TCP nasłuchujące i połączenie na 127.0.0.1,
+    /// otwarty plik w katalogu tymczasowym, otwarty plik usunięty z dysku i proces potomny.
+    fn system_traces(pid: u32) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").expect("gniazdo nasłuchujące");
+        let c = std::net::TcpStream::connect(l.local_addr().expect("adres")).expect("połączenie");
+        let dir = std::env::temp_dir();
+        let kept = std::fs::File::create(dir.join(format!("ns-ctx-{pid}.txt"))).expect("plik");
+        let gone_path = dir.join(format!("ns-ctx-{pid}.deleted"));
+        let gone = std::fs::File::create(&gone_path).expect("plik");
+        std::fs::remove_file(&gone_path).ok();
+        let child = std::process::Command::new("/bin/sleep").arg("600").spawn().expect("proces potomny");
+        std::mem::forget((l, c, kept, gone, child));
+    }
+
     pub fn main() {
         let mode = std::env::args().nth(1).unwrap_or_else(|| "clean".into());
         println!("ready {}", std::process::id());
@@ -768,6 +849,15 @@ mod imp {
             // wysoka entropia w zwykłych danych: nie jest znaleziskiem
             "data-noise" => { let d = noise(1 << 20); std::mem::forget(d); }
             "all" => { staged(&noise(65536)); macho(); }
+            // jeden bajt kodu własnego pliku zmieniony w pamięci; kontrola: ta sama strona zapisana tą samą treścią
+            "patch" => patch_code(true),
+            "touch" => patch_code(false),
+            // wątek czeka w jądrze, a jego stos wraca do pamięci bez pliku: wykonywalnej albo ukrytej na czas uśpienia
+            "stack-rx" => stack_return(false),
+            "stack-masked" => stack_return(true),
+            "ctx" => { staged(&noise(65536)); system_traces(std::process::id()); }
+            // program uruchomiony z katalogu tymczasowego wspólnego dla wszystkich użytkowników
+            "rx-file" => rx_file(secs),
             other => { eprintln!("nieznany tryb: {other}"); std::process::exit(2); }
         }
         std::thread::sleep(std::time::Duration::from_secs(secs));

@@ -36,6 +36,16 @@ check shc        1 "SHC,X-PRIV"       # kod o niskiej entropii z bezpośrednim w
 check macho      1 "ENT-X,HDR,X-PRIV" # nagłówek Mach-O w pamięci bez pliku
 check jit        1 "RWX,X-PRIV"       # region kompilatora JIT: jedyna pamięć RWX na Apple Silicon
 check all        1 "ENT-X,HDR,X-PRIV"
+check patch      1 "IMG-MOD"          # jeden bajt kodu własnego pliku zmieniony w pamięci
+check touch      0 ""                 # ta sama strona zapisana tą samą treścią: zgodna z plikiem, bez znaleziska
+check stack-rx   1 "THR-PRIV,X-PRIV"  # wątek czeka w jądrze, stos wraca do kodu bez pliku
+check stack-masked 1 "THR-PRIV"       # to samo, region niewykonywalny z szumem (kod ukryty na czas uśpienia)
+check rx-file    1 "X-TMP"            # program uruchomiony z /private/tmp
+rm -f /private/tmp/ns-rxfile-*
+# zmiana kodu: dokładnie jeden bajt, pod adresem w stronie próbki
+grep -q 'różni się od pliku na dysku: 1 bajtów' "$OUT/patch.json" || { fail=1; echo "patch FAIL: oczekiwano różnicy jednego bajtu"; }
+# pokrycie stosów: wątek próbki policzony jako powrót poza kod z pliku, żadnego porzuconego
+grep -A8 '"stacks"' "$OUT/stack-rx.json" | tr -d ' \n' | grep -q '"foreign":1,"abandoned":0' || { fail=1; echo "stack-rx FAIL: pokrycie stosów"; }
 
 # Program podpisany lokalnie z utwardzonym środowiskiem i uprawnieniem allow-jit: każdy może taki podpis zrobić,
 # więc nie jest dowodem na zasadny JIT. Waga zostaje pełna, a wynik pokazuje brak tożsamości wydawcy.
@@ -62,6 +72,19 @@ for want in '"ppid"' '"cmdline": ".*nanshe-sample rx-stage 30"' '"started"' '"th
 done
 [ $res = OK ] || fail=1
 echo "kontekst procesu i podpis kodu: $res"
+
+# ślady poza pamięcią: gniazdo nasłuchujące, połączenie, otwarty plik, plik usunięty, proces potomny, katalog roboczy, skrót pliku programu
+res=OK
+"$S" ctx 30 > /dev/null 2>&1 & spid=$!; sleep 0.7
+"$N" scan --pid "$spid" --json "$OUT/traces.json" > /dev/null 2>&1
+{ pkill -P "$spid"; kill "$spid"; wait "$spid"; } 2>/dev/null
+rm -f "${TMPDIR:-/tmp}"/ns-ctx-*.txt
+for want in '"state": "LISTEN"' '"state": "ESTABLISHED"' '"remote": "127.0.0.1:' "ns-ctx-$spid.txt" '"deleted": true' '"name": "sleep"' '"cwd": "/' '"sha256": "[0-9a-f]\{64\}"' '"files_total"' '"boot"'; do
+  grep -q -- "$want" "$OUT/traces.json" || { res=FAIL; echo "  brak w kontekście: $want"; }
+done
+grep -q 'nie zbiera jeszcze' "$OUT/traces.json" && { res=FAIL; echo "  stara adnotacja o braku gniazd i plików"; }
+[ $res = OK ] || fail=1
+echo "gniazda, otwarte pliki i proces potomny: $res"
 
 # proces chroniony przez system: odmowa dostępu z czytelnym komunikatem, kod 2
 "$N" scan --pid 1 --json "$OUT/launchd.json" > /dev/null 2> "$OUT/launchd.txt"; rc=$?

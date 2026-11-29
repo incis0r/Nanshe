@@ -5,7 +5,9 @@
 // Wywołania systemowe Mach i libproc nie mają bezpiecznych odpowiedników w bibliotece standardowej.
 #![allow(unsafe_code)]
 
-use nanshe_core::{tr, trf, Error, MemorySource, Prot, Region, RegionKind, Result, SourceInfo};
+use nanshe_core::{tr, trf, CodeChange, Error, MemorySource, Prot, Region, RegionKind, Result, SourceInfo};
+#[cfg(target_arch = "aarch64")]
+use nanshe_core::{FrameRegs, FrameSet};
 use std::ffi::c_void;
 
 /// `vm_region_submap_info_64` z `<mach/vm_region.h>` (układ z `#pragma pack(4)`).
@@ -29,6 +31,11 @@ extern "C" {
     fn proc_pidpath(pid: i32, buffer: *mut c_void, size: u32) -> i32;
     fn proc_name(pid: i32, buffer: *mut c_void, size: u32) -> i32;
     fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut c_void, size: i32) -> i32;
+    fn proc_pidfdinfo(pid: i32, fd: i32, flavor: i32, buffer: *mut c_void, size: i32) -> i32;
+    fn task_threads(task: u32, list: *mut *mut u32, count: *mut u32) -> i32;
+    fn thread_get_state(thread: u32, flavor: i32, state: *mut u32, count: *mut u32) -> i32;
+    fn thread_info(thread: u32, flavor: u32, info: *mut u32, count: *mut u32) -> i32;
+    fn mach_vm_deallocate(task: u32, address: u64, size: u64) -> i32;
     fn gethostname(name: *mut u8, len: usize) -> i32;
     fn sysctl(name: *const i32, namelen: u32, oldp: *mut c_void, oldlenp: *mut usize, newp: *const c_void, newlen: usize) -> i32;
     fn sysctlbyname(name: *const std::ffi::c_char, oldp: *mut c_void, oldlenp: *mut usize, newp: *const c_void, newlen: usize) -> i32;
@@ -47,6 +54,9 @@ const PROC_PIDREGIONPATHINFO: i32 = 8;
 const REGION_PATH_INFO_SIZE: usize = 96 + 152 + 1024;
 const PRI_ADDRESS_OFFSET: usize = 80;
 const VIP_PATH_OFFSET: usize = 96 + 152;
+/// Urządzenie i i-węzeł pliku regionu (`vinfo_stat` na początku opisu pliku).
+const VIP_DEV_OFFSET: usize = 96;
+const VIP_INO_OFFSET: usize = 96 + 8;
 pub(crate) const SHARED_CACHE_LABEL: &str = "[dyld shared cache]";
 
 /// Ścieżka pliku regionu zaczynającego się pod `addr`; None dla pamięci bez pliku albo gdy jądro opisało inny region.
@@ -71,6 +81,16 @@ fn shared_cache() -> Option<(u64, u64, String)> {
     Some((base as u64, len as u64, path))
 }
 
+/// `ARM_THREAD_STATE64`: 29 rejestrów ogólnych, potem fp, lr, sp, pc (po dwa słowa), cpsr i wypełnienie.
+#[cfg(target_arch = "aarch64")]
+const ARM_THREAD_STATE64: i32 = 6;
+#[cfg(target_arch = "aarch64")]
+const ARM_THREAD_STATE64_COUNT: usize = 68;
+#[cfg(target_arch = "aarch64")]
+const THREAD_IDENTIFIER_INFO: u32 = 4;
+/// Najwięcej wątków jednego procesu, których rejestry są czytane.
+#[cfg(target_arch = "aarch64")]
+const MAX_THREADS: usize = 8192;
 const VM_MEMORY_STACK: u32 = 30;
 /// Znaczniki alokatora `malloc` (`VM_MEMORY_MALLOC` .. `VM_MEMORY_MALLOC_NANO`).
 const MALLOC_TAGS: std::ops::RangeInclusive<u32> = 1..=11;
@@ -117,7 +137,42 @@ fn path_of(pid: i32) -> Option<String> {
     text(&b, n)
 }
 
-pub struct MacProcess { pid: u32, task: u32, own_port: bool, name: Option<String>, exe: Option<String>, exe_verified: bool }
+/// Dane regionu z plikiem potrzebne do porównania kodu z plikiem: przesunięcie w pliku, tożsamość pliku
+/// według jądra i liczba stron, które proces zapisał (prywatne kopie stron pliku).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FileMap { size: u64, offset: u64, dev: u32, ino: u64, written_pages: u32 }
+
+/// Przesunięcia w pliku, pod którymi może leżeć treść regionu `base`. Jądro podaje przesunięcie regionu, ale
+/// dla stron skopiowanych przy zmianie ochrony (tak powstaje prawo zapisu do kodu z pliku) bywa ono zerem
+/// (zaobserwowane). Dlatego kandydatami są też przesunięcia wyliczone z sąsiednich regionów tego samego pliku.
+pub(crate) fn file_offsets(files: &std::collections::BTreeMap<u64, FileMap>, base: u64) -> Vec<u64> {
+    let Some(m) = files.get(&base) else { return Vec::new() };
+    let same = |o: &FileMap| o.dev == m.dev && o.ino == m.ino;
+    let mut out = vec![m.offset];
+    if let Some((pb, p)) = files.range(..base).next_back() {
+        if same(p) && pb.checked_add(p.size) == Some(base) { if let Some(o) = p.offset.checked_add(p.size) { out.push(o); } }
+    }
+    if let Some((nb, n)) = files.range(base.saturating_add(1)..).next() {
+        if same(n) && base.checked_add(m.size) == Some(*nb) { if let Some(o) = n.offset.checked_sub(m.size) { out.push(o); } }
+    }
+    out.dedup();
+    out
+}
+
+/// Tożsamość pliku z opisu regionu; None, gdy opis jest za krótki.
+pub(crate) fn file_id_of(info: &[u8]) -> Option<(u32, u64)> {
+    Some((u32at(info, VIP_DEV_OFFSET)?, u64::from_le_bytes(info.get(VIP_INO_OFFSET..VIP_INO_OFFSET + 8)?.try_into().ok()?)))
+}
+
+/// Rozmiar strony pamięci procesu.
+#[cfg(target_arch = "aarch64")]
+const VM_PAGE: u64 = 16384;
+#[cfg(not(target_arch = "aarch64"))]
+const VM_PAGE: u64 = 4096;
+
+pub struct MacProcess { pid: u32, task: u32, own_port: bool, name: Option<String>, exe: Option<String>, exe_verified: bool,
+    /// regiony z plikiem z ostatnio pobranej mapy, według adresu początku
+    files: std::cell::RefCell<std::collections::BTreeMap<u64, FileMap>> }
 
 impl MacProcess {
     pub fn open(pid: u32) -> Result<Self> {
@@ -132,6 +187,15 @@ impl MacProcess {
             let mut kr = unsafe { task_for_pid(mach_task_self_, pid as i32, &mut t) };
             // pierwsze wywołanie po uruchomieniu bywa zwracane bez portu i bez kodu błędu (zaobserwowane): jedna powtórka
             if kr == 0 && t == 0 { kr = unsafe { task_for_pid(mach_task_self_, pid as i32, &mut t) }; }
+            // pierwsze wywołanie świeżo podpisanej kopii skanera bywa odrzucane kodem 5, a następne przechodzi
+            // (zaobserwowane): jedna powtórka po krótkiej przerwie
+            // (tylko pierwsza odmowa w życiu skanera: procesy chronione odmawiają tym samym kodem zawsze)
+            static RETRIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if kr == 5 && !RETRIED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                t = 0;
+                kr = unsafe { task_for_pid(mach_task_self_, pid as i32, &mut t) };
+            }
             if kr != 0 || t == 0 {
                 return Err(Error::Access(trf!("proces {pid}: system odmówił dostępu do pamięci (kod {kr}); potrzebne są uprawnienia root, a procesów chronionych przez SIP i programów z utwardzonym środowiskiem macOS nie udostępnia",
                     "process {pid}: the system refused access to its memory (code {kr}); root privileges are required, and macOS does not give access to processes protected by SIP or to programs with a hardened runtime")));
@@ -142,7 +206,7 @@ impl MacProcess {
         // Ścieżkę podaje jądro, ale plik pod nią mógł zostać podmieniony po starcie procesu, a niezależnej
         // tożsamości uruchomionego pliku skaner jeszcze nie pobiera. Dlatego plik programu nie jest na macOS
         // uznawany za potwierdzony i żadna obniżka wagi od niego nie zależy.
-        Ok(MacProcess { pid, task, own_port, name: name_of(pid as i32), exe_verified: false, exe })
+        Ok(MacProcess { pid, task, own_port, name: name_of(pid as i32), exe_verified: false, exe, files: Default::default() })
     }
 }
 
@@ -177,6 +241,7 @@ impl MemorySource for MacProcess {
         let (mut addr, mut depth) = (0u64, 0u32);
         let mut path = vec![0u8; REGION_PATH_INFO_SIZE];
         let cache = shared_cache();
+        let mut files = std::collections::BTreeMap::new();
         while out.len() < MAX_REGIONS {
             let (mut size, mut info, mut count) = (0u64, SubmapInfo::default(), INFO_COUNT);
             // SAFETY: wszystkie wskaźniki wskazują lokalne zmienne o rozmiarach zgodnych z `count`.
@@ -194,14 +259,77 @@ impl MemorySource for MacProcess {
                     path.fill(0);
                     // SAFETY: bufor ma podany rozmiar; jądro zapisuje najwyżej tyle bajtów.
                     let n = unsafe { proc_pidinfo(self.pid as i32, PROC_PIDREGIONPATHINFO, addr, path.as_mut_ptr() as *mut c_void, path.len() as i32) };
-                    make_region(addr, size, protection, tag, if n as usize >= REGION_PATH_INFO_SIZE { file_of(&path, addr) } else { None })
+                    let file = if n as usize >= REGION_PATH_INFO_SIZE { file_of(&path, addr) } else { None };
+                    if let (Some(_), Some((dev, ino))) = (&file, file_id_of(&path)) {
+                        let (offset, dirtied, private) = (info.offset, info.pages_dirtied, info.pages_shared_now_private);
+                        files.insert(addr, FileMap { size, offset, dev, ino, written_pages: dirtied.max(private) });
+                    }
+                    make_region(addr, size, protection, tag, file)
                 }
             };
             if r.size == 0 { r.readable = false; }
             out.push(r);
             match addr.checked_add(size) { Some(next) => addr = next, None => break }
         }
+        *self.files.borrow_mut() = files;
         Ok(out)
+    }
+
+    /// Kod z pliku, którego strony proces zapisał (prywatne kopie): treść pamięci jest porównywana z plikiem
+    /// pod tą samą ścieżką, o ile jest to nadal ten sam plik (urządzenie i i-węzeł według jądra). Kod programu
+    /// na arm64 nie jest zmieniany przy ładowaniu, więc każda różnica jest zmianą w pamięci.
+    fn modified_code(&self, r: &Region) -> Option<CodeChange> {
+        if r.label.as_deref() == Some(SHARED_CACHE_LABEL) { return None; }
+        let files = self.files.borrow();
+        let m = files.get(&r.base).copied().filter(|m| m.written_pages > 0)?;
+        let unverified = Some(CodeChange { bytes: (m.written_pages as u64 * VM_PAGE).min(r.size), first: r.base, compared: false, verified: false });
+        if r.size > crate::sysctx::MAX_COMPARE_BYTES { return unverified; }
+        let path = r.backing.as_deref().filter(|p| p.starts_with('/'))?;
+        let mut mem = vec![0u8; r.size as usize];
+        // niepełny odczyt regionu: nieodczytana część mogła się różnić, więc wynik porównania nie jest wiążący
+        if !self.read_exact_at(r.base, &mut mem) { return unverified; }
+        // spośród możliwych przesunięć liczy się to, pod którym plik jest najbliższy pamięci
+        let mut best: Option<(u64, Option<usize>)> = None;
+        for off in file_offsets(&files, r.base) {
+            let Ok((file, dev, ino)) = crate::sysctx::read_file_range(path, off, r.size) else { continue };
+            // plik pod tą ścieżką został podmieniony po zmapowaniu (np. aktualizacja programu): nie ma z czym porównać
+            if dev as u32 != m.dev || ino != m.ino { return unverified; }
+            let d = crate::sysctx::count_diff(&mem, &file);
+            if best.is_none_or(|b| d.0 < b.0) { best = Some(d); }
+        }
+        let Some((n, first)) = best else { return unverified };
+        Some(CodeChange { bytes: n, first: r.base + first.unwrap_or(0) as u64, compared: true, verified: true })
+    }
+
+    /// Rejestry wątków przez porty wątków zadania, bez wstrzymywania procesu.
+    #[cfg(target_arch = "aarch64")]
+    fn thread_frames(&self) -> FrameSet {
+        let (mut list, mut count) = (std::ptr::null_mut::<u32>(), 0u32);
+        // SAFETY: jądro przydziela tablicę portów w naszej przestrzeni adresowej i zapisuje jej adres oraz długość.
+        if unsafe { task_threads(self.task, &mut list, &mut count) } != 0 || list.is_null() { return FrameSet::default(); }
+        let mut set = FrameSet::default();
+        for i in 0..count as usize {
+            // SAFETY: tablica ma `count` elementów; każdy port zwalniamy po użyciu.
+            let th = unsafe { *list.add(i) };
+            if set.regs.len() < MAX_THREADS {
+                let mut state = [0u32; ARM_THREAD_STATE64_COUNT];
+                let mut n = ARM_THREAD_STATE64_COUNT as u32;
+                // SAFETY: bufor ma `n` słów; jądro zapisuje najwyżej tyle.
+                if unsafe { thread_get_state(th, ARM_THREAD_STATE64, state.as_mut_ptr(), &mut n) } == 0 && n as usize == ARM_THREAD_STATE64_COUNT {
+                    let reg = |word: usize| state[word] as u64 | (state[word + 1] as u64) << 32;
+                    let mut id = [0u32; 6];
+                    let mut idn = 6u32;
+                    // SAFETY: bufor ma sześć słów (thread_identifier_info); przy błędzie numer wątku to numer portu.
+                    let tid = if unsafe { thread_info(th, THREAD_IDENTIFIER_INFO, id.as_mut_ptr(), &mut idn) } == 0 { id[0] } else { th };
+                    set.regs.push(FrameRegs { tid, fp: reg(58), lr: reg(60), sp: reg(62), pc: reg(64) });
+                } else { set.unread += 1; }
+            } else { set.unread += 1; }
+            // SAFETY: port wątku dostaliśmy z task_threads.
+            unsafe { mach_port_deallocate(mach_task_self_, th); }
+        }
+        // SAFETY: zwalniamy dokładnie tablicę przydzieloną przez task_threads.
+        unsafe { mach_vm_deallocate(mach_task_self_, list as u64, count as u64 * 4); }
+        set
     }
 
     fn jit_evidence(&self) -> Option<String> {
@@ -229,6 +357,24 @@ impl MemorySource for MacProcess {
 
 // ---- kontekst systemowy -------------------------------------------------------------------------
 
+const PROC_PIDLISTFDS: i32 = 1;
+const PROC_PIDFDVNODEPATHINFO: i32 = 2;
+const PROC_PIDFDSOCKETINFO: i32 = 3;
+const PROC_PIDVNODEPATHINFO: i32 = 9;
+const PROX_FDTYPE_VNODE: u32 = 1;
+const PROX_FDTYPE_SOCKET: u32 = 2;
+const PROX_FDTYPE_PIPE: u32 = 6;
+/// Rozmiary i położenia pól z `<sys/proc_info.h>` (sprawdzane testem na własnym procesie).
+const VNODE_FDINFO_SIZE: usize = 1200;
+const VNODE_FDINFO_NLINK: usize = 24 + 6;
+const VNODE_FDINFO_PATH: usize = 176;
+const SOCKET_FDINFO_SIZE: usize = 792;
+const SOI: usize = 24;
+const VNODE_PATHINFO_SIZE: usize = 2352;
+const VNODE_PATHINFO_CWD: usize = 152;
+/// Najwięcej deskryptorów jednego procesu zapisywanych w wyniku.
+const MAX_FILES: usize = 300;
+const MAX_FDS: usize = 65536;
 const PROC_PIDTBSDINFO: i32 = 3;
 const PROC_PIDTASKINFO: i32 = 4;
 const PROC_PIDT_SHORTBSDINFO: i32 = 13;
@@ -265,6 +411,79 @@ fn pidinfo(pid: u32, flavor: i32, size: usize) -> Option<Vec<u8>> {
 fn short_info(pid: u32) -> Option<(u32, u32, String)> {
     let b = pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 64)?;
     Some((u32at(&b, 4)?, u32at(&b, 36)?, cstr_at(&b, 16, 16)))
+}
+
+/// Lista deskryptorów procesu: (numer, typ). None, gdy system odmówił (proces innego użytkownika bez roota).
+fn fd_list(pid: u32) -> Option<Vec<(u32, u32)>> {
+    // SAFETY: zapytanie o rozmiar bez bufora.
+    let need = unsafe { proc_pidinfo(pid as i32, PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+    if need <= 0 { return None; }
+    let mut b = vec![0u8; (need as usize + 8 * 32).min(MAX_FDS * 8)];
+    // SAFETY: bufor ma podany rozmiar; jądro zwraca liczbę zapisanych bajtów.
+    let n = unsafe { proc_pidinfo(pid as i32, PROC_PIDLISTFDS, 0, b.as_mut_ptr() as *mut c_void, b.len() as i32) };
+    if n <= 0 { return None; }
+    Some(parse_fds(&b[..(n as usize).min(b.len())]))
+}
+
+pub(crate) fn parse_fds(b: &[u8]) -> Vec<(u32, u32)> {
+    b.chunks_exact(8).filter_map(|c| Some((u32at(c, 0)?, u32at(c, 4)?))).collect()
+}
+
+fn fdinfo(pid: u32, fd: u32, flavor: i32, size: usize) -> Option<Vec<u8>> {
+    let mut b = vec![0u8; size];
+    // SAFETY: bufor ma podany rozmiar; jądro zapisuje najwyżej tyle bajtów i zwraca ich liczbę.
+    let n = unsafe { proc_pidfdinfo(pid as i32, fd as i32, flavor, b.as_mut_ptr() as *mut c_void, size as i32) };
+    (n as usize >= size).then_some(b)
+}
+
+/// Ścieżka otwartego pliku i to, czy plik został usunięty z dysku (brak dowiązań).
+pub(crate) fn vnode_of(b: &[u8]) -> Option<(String, bool)> {
+    if b.len() < VNODE_FDINFO_SIZE { return None; }
+    let nlink = u16::from_le_bytes([b[VNODE_FDINFO_NLINK], b[VNODE_FDINFO_NLINK + 1]]);
+    Some((cstr_at(b, VNODE_FDINFO_PATH, 1024), nlink == 0))
+}
+
+fn tcp_state(code: u32) -> &'static str {
+    match code { 0 => "CLOSED", 1 => "LISTEN", 2 => "SYN_SENT", 3 => "SYN_RECV", 4 => "ESTABLISHED", 5 => "CLOSE_WAIT", 6 => "FIN_WAIT1", 7 => "CLOSING", 8 => "LAST_ACK", 9 => "FIN_WAIT2", 10 => "TIME_WAIT", _ => "?" }
+}
+
+/// Gniazdo z opisu jądra (`socket_fdinfo`): TCP i UDP po IPv4 i IPv6 oraz gniazda lokalne. Inne rodziny: None.
+pub(crate) fn socket_of(b: &[u8]) -> Option<nanshe_core::Socket> {
+    if b.len() < SOCKET_FDINFO_SIZE { return None; }
+    let (family, protocol, kind) = (u32at(b, SOI + 160)?, u32at(b, SOI + 156)?, u32at(b, SOI + 232)?);
+    let pri = SOI + 240;
+    match (family, kind) {
+        (2 | 30, 1 | 2) => {
+            let v6 = family == 30;
+            let port = |at: usize| u16::from_be_bytes([b[at], b[at + 1]]);
+            let addr = |at: usize| -> String {
+                if v6 { format!("[{}]", std::net::Ipv6Addr::from(<[u8; 16]>::try_from(&b[at..at + 16]).expect("16 bajtów"))) }
+                else { std::net::Ipv4Addr::new(b[at + 12], b[at + 13], b[at + 14], b[at + 15]).to_string() }
+            };
+            let (fport, lport) = (port(pri), port(pri + 4));
+            let remote_set = fport != 0 || b[pri + 32..pri + 48].iter().any(|x| *x != 0);
+            let name = match (kind, protocol) { (2, _) => "tcp", (_, 17) => "udp", _ => "ip" };
+            Some(nanshe_core::Socket { proto: format!("{name}{}", if v6 { "6" } else { "" }), local: format!("{}:{lport}", addr(pri + 48)),
+                remote: remote_set.then(|| format!("{}:{fport}", addr(pri + 32))),
+                state: (kind == 2).then(|| tcp_state(u32at(b, SOI + 320).unwrap_or(99)).to_string()) })
+        }
+        (1, 3) => {
+            // sockaddr_un: długość, rodzina, ścieżka
+            let path = |at: usize| cstr_at(b, at + 2, 104);
+            let (own, peer) = (path(SOI + 256), path(SOI + 511));
+            Some(nanshe_core::Socket { proto: "unix".into(), local: if own.is_empty() { tr!("(bez nazwy)", "(unnamed)").into() } else { own }, remote: Some(peer).filter(|p| !p.is_empty()), state: None })
+        }
+        _ => None,
+    }
+}
+
+/// Czas uruchomienia systemu (sekundy od 1970) z `kern.boottime`.
+fn boot_time() -> Option<i64> {
+    let mut b = [0u8; 16];
+    let mut len = b.len();
+    // SAFETY: bufor ma rozmiar struktury timeval; nazwa jest zakończona zerem.
+    if unsafe { sysctlbyname(c"kern.boottime".as_ptr(), b.as_mut_ptr() as *mut c_void, &mut len, std::ptr::null(), 0) } != 0 || len < 8 { return None; }
+    Some(i64::from_le_bytes(b[..8].try_into().expect("8 bajtów"))).filter(|s| *s > 0)
 }
 
 /// Wiersz poleceń z `KERN_PROCARGS2`: liczba argumentów, ścieżka programu, wypełnienie zerami, argumenty.
@@ -386,6 +605,7 @@ impl Snapshot {
         nanshe_core::HostContext {
             os: sysctl_text(c"kern.osproductversion").map(|v| format!("macOS {v}")),
             kernel: sysctl_text(c"kern.osrelease").map(|v| format!("Darwin {v}")),
+            boot: boot_time().map(nanshe_core::rfc3339),
             scanner_user: Some(user_name(uid)), scanner_privileges: Some(privileges), scanner_limited: uid != 0,
             ..Default::default()
         }
@@ -408,6 +628,16 @@ impl Snapshot {
         }
         c.threads = pidinfo(pid, PROC_PIDTASKINFO, 96).and_then(|b| u32at(&b, 84)).filter(|n| *n > 0);
         c.cmdline = cmdline(pid);
+        c.cwd = pidinfo(pid, PROC_PIDVNODEPATHINFO, VNODE_PATHINFO_SIZE).map(|b| cstr_at(&b, VNODE_PATHINFO_CWD, 1024)).filter(|p| !p.is_empty());
+        // plik programu pod ścieżką podaną przez jądro; po podmianie pliku na dysku to już inny plik niż uruchomiony
+        match path_of(pid as i32).and_then(|p| std::fs::metadata(&p).ok().map(|m| (p, m))) {
+            Some((p, m)) => {
+                use std::os::unix::fs::MetadataExt;
+                c.exe_file = Some(nanshe_core::FileFacts { size: m.len(), modified: Some(nanshe_core::rfc3339(m.mtime())), owner: Some(user_name(m.uid())),
+                    mode: Some(format!("{:04o}", m.mode() & 0o7777)), sha256: crate::sysctx::sha256_file(&p, m.len()) });
+            }
+            None => c.notes.push(tr!("plik programu niedostępny: brak rozmiaru i skrótu SHA-256", "program file inaccessible: no size or SHA-256 hash").into()),
+        }
         // przodkowie: od rodzica w górę, z limitem (lista procesów pochodzi z jednej chwili, pętla jest niemożliwa
         // tylko w teorii)
         let mut at = c.ppid;
@@ -426,7 +656,31 @@ impl Snapshot {
             }
             None => c.notes.push(tr!("stan podpisu kodu procesu jest niedostępny", "the code signature state of the process is unavailable").into()),
         }
-        c.notes.push(tr!("na macOS skaner nie zbiera jeszcze połączeń sieciowych ani otwartych plików procesu", "on macOS the scanner does not collect network connections or open files of the process yet").into());
+        // deskryptory: pliki ze ścieżką, gniazda z adresami; potoki i pozostałe typy tylko policzone i nazwane
+        match fd_list(pid) {
+            Some(fds) => {
+                c.files_total = fds.len() as u32;
+                for (fd, kind) in fds.into_iter().take(MAX_FILES) {
+                    let file = match kind {
+                        PROX_FDTYPE_VNODE => match fdinfo(pid, fd, PROC_PIDFDVNODEPATHINFO, VNODE_FDINFO_SIZE).as_deref().and_then(vnode_of) {
+                            Some((path, deleted)) => nanshe_core::OpenFile { fd, kind: if path.starts_with("/dev/") { "device" } else { "file" }.into(), target: path, deleted },
+                            None => nanshe_core::OpenFile { fd, kind: "file".into(), target: "?".into(), deleted: false },
+                        },
+                        PROX_FDTYPE_SOCKET => {
+                            let s = fdinfo(pid, fd, PROC_PIDFDSOCKETINFO, SOCKET_FDINFO_SIZE).as_deref().and_then(socket_of);
+                            let target = match &s { Some(s) => format!("{} {}", s.proto, s.local), None => "socket".into() };
+                            if let Some(s) = s { if !c.sockets.contains(&s) { c.sockets.push(s); } }
+                            nanshe_core::OpenFile { fd, kind: "socket".into(), target, deleted: false }
+                        }
+                        PROX_FDTYPE_PIPE => nanshe_core::OpenFile { fd, kind: "pipe".into(), target: "pipe".into(), deleted: false },
+                        other => nanshe_core::OpenFile { fd, kind: "other".into(), target: match other { 3 => "posix shm", 4 => "posix sem", 5 => "kqueue", _ => "?" }.into(), deleted: false },
+                    };
+                    c.files.push(file);
+                }
+                if c.files_total as usize > MAX_FILES { c.notes.push(trf!("deskryptorów: {}, zapisano pierwsze {MAX_FILES}", "descriptors: {}, first {MAX_FILES} recorded", c.files_total)); }
+            }
+            None => c.notes.push(tr!("lista deskryptorów niedostępna (proces innego użytkownika albo chroniony): otwarte pliki i gniazda nieznane", "descriptor list inaccessible (a process of another user or a protected one): open files and sockets unknown").into()),
+        }
         c
     }
 }
@@ -520,6 +774,107 @@ mod tests {
         assert!(h.os.as_deref().map(|o| o.starts_with("macOS ")).unwrap_or(false) && h.kernel.is_some() && h.scanner_user.is_some());
         // proces testu nie ma utwardzonego środowiska, więc nie ma dowodu na dozwolony JIT
         assert_eq!(MacProcess::open(me).unwrap().jit_evidence(), None);
+    }
+
+    #[test]
+    fn own_process_has_cwd_program_file_descriptors_and_sockets() {
+        let me = std::process::id();
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let conn = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let (lport, cport) = (l.local_addr().unwrap().port(), conn.local_addr().unwrap().port());
+        let udp = std::net::UdpSocket::bind("[::1]:0").unwrap();
+        let uport = udp.local_addr().unwrap().port();
+        let dir = std::env::temp_dir().canonicalize().unwrap();
+        let kept_path = dir.join(format!("nanshe-test-{me}.kept"));
+        let gone_path = dir.join(format!("nanshe-test-{me}.gone"));
+        let (_kept, _gone) = (std::fs::File::create(&kept_path).unwrap(), std::fs::File::create(&gone_path).unwrap());
+        std::fs::remove_file(&gone_path).unwrap();
+        let c = Snapshot::take().context(me);
+        std::fs::remove_file(&kept_path).ok();
+        assert_eq!(c.cwd.as_deref(), std::env::current_dir().unwrap().canonicalize().unwrap().to_str());
+        let exe = c.exe_file.as_ref().expect("plik programu");
+        assert!(exe.size > 0 && exe.sha256.as_deref().map(|h| h.len() == 64).unwrap_or(false) && exe.owner.is_some() && exe.mode.is_some(), "{exe:?}");
+        assert!(c.files_total >= 6 && c.files.len() as u32 <= c.files_total, "{}", c.files_total);
+        let sock = |proto: &str, local: String| c.sockets.iter().find(|s| s.proto == proto && s.local == local).cloned();
+        let listening = sock("tcp", format!("127.0.0.1:{lport}")).expect("gniazdo nasłuchujące");
+        assert_eq!((listening.remote, listening.state.as_deref()), (None, Some("LISTEN")));
+        let out = sock("tcp", format!("127.0.0.1:{cport}")).expect("połączenie");
+        assert_eq!((out.remote, out.state.as_deref()), (Some(format!("127.0.0.1:{lport}")), Some("ESTABLISHED")));
+        let u = sock("udp6", format!("[::1]:{uport}")).expect("gniazdo UDP po IPv6");
+        assert_eq!((u.remote, u.state), (None, None));
+        let file = |p: &std::path::Path| c.files.iter().find(|f| Some(f.target.as_str()) == p.to_str()).cloned();
+        let kept = file(&kept_path).expect("otwarty plik");
+        assert_eq!((kept.kind.as_str(), kept.deleted), ("file", false));
+        assert!(file(&gone_path).expect("otwarty plik usunięty z dysku").deleted);
+        assert!(c.files.iter().any(|f| f.kind == "socket" && f.target == format!("tcp 127.0.0.1:{lport}")));
+        assert!(Snapshot::take().host().boot.is_some());
+        // nieistniejący proces: brak listy deskryptorów jest powiedziany wprost
+        let none = Snapshot::take().context(99_999_999);
+        assert!(none.files.is_empty() && none.notes.iter().any(|n| n.contains("lista deskryptorów niedostępna")), "{:?}", none.notes);
+    }
+
+    #[test]
+    fn kernel_descriptions_of_descriptors_are_parsed_and_short_ones_rejected() {
+        assert_eq!(parse_fds(&[3, 0, 0, 0, 1, 0, 0, 0, 7, 0, 0, 0, 2, 0, 0, 0, 9, 9]), vec![(3, 1), (7, 2)]);
+        let mut v = vec![0u8; VNODE_FDINFO_SIZE];
+        v[VNODE_FDINFO_PATH..VNODE_FDINFO_PATH + 6].copy_from_slice(b"/tmp/a");
+        assert_eq!(vnode_of(&v), Some(("/tmp/a".into(), true)));
+        v[VNODE_FDINFO_NLINK] = 1;
+        assert_eq!(vnode_of(&v), Some(("/tmp/a".into(), false)));
+        assert_eq!(vnode_of(&v[..VNODE_FDINFO_SIZE - 1]), None);
+        // gniazdo TCP po IPv4: porty w kolejności sieciowej, adres w ostatnich czterech bajtach pola
+        let mut s = vec![0u8; SOCKET_FDINFO_SIZE];
+        let put = |s: &mut Vec<u8>, at: usize, v: u32| s[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        put(&mut s, SOI + 160, 2); put(&mut s, SOI + 156, 6); put(&mut s, SOI + 232, 2); put(&mut s, SOI + 320, 4);
+        let pri = SOI + 240;
+        s[pri..pri + 2].copy_from_slice(&443u16.to_be_bytes()); s[pri + 4..pri + 6].copy_from_slice(&50000u16.to_be_bytes());
+        s[pri + 32 + 12..pri + 48].copy_from_slice(&[93, 184, 216, 34]); s[pri + 48 + 12..pri + 64].copy_from_slice(&[10, 0, 0, 5]);
+        assert_eq!(socket_of(&s), Some(nanshe_core::Socket { proto: "tcp".into(), local: "10.0.0.5:50000".into(), remote: Some("93.184.216.34:443".into()), state: Some("ESTABLISHED".into()) }));
+        assert_eq!(socket_of(&s[..SOCKET_FDINFO_SIZE - 1]), None);
+        // gniazdo lokalne z nazwą po drugiej stronie
+        let mut u = vec![0u8; SOCKET_FDINFO_SIZE];
+        put(&mut u, SOI + 160, 1); put(&mut u, SOI + 232, 3);
+        u[SOI + 511 + 2..SOI + 511 + 2 + 9].copy_from_slice(b"/var/run/");
+        assert_eq!(socket_of(&u), Some(nanshe_core::Socket { proto: "unix".into(), local: "(bez nazwy)".into(), remote: Some("/var/run/".into()), state: None }));
+        // rodzina, której skaner nie opisuje
+        put(&mut u, SOI + 160, 32);
+        assert_eq!(socket_of(&u), None);
+    }
+
+    #[test]
+    fn file_offset_candidates_come_from_the_region_and_its_neighbours_of_the_same_file() {
+        let m = |size, offset, ino| FileMap { size, offset, dev: 1, ino, written_pages: 0 };
+        let files: std::collections::BTreeMap<u64, FileMap> = [(0x1000, m(0x4000, 0x8000, 7)), (0x5000, m(0x1000, 0, 7)), (0x6000, m(0x2000, 0xd000, 7)), (0x9000, m(0x1000, 0, 7)), (0xa000, m(0x1000, 0x500, 8))].into_iter().collect();
+        // region środkowy: własne przesunięcie, z poprzednika i z następnika (te dwa są zgodne)
+        assert_eq!(file_offsets(&files, 0x5000), vec![0, 0xc000]);
+        // region bez przylegających sąsiadów tego samego pliku: tylko własne przesunięcie
+        assert_eq!(file_offsets(&files, 0x9000), vec![0]);
+        // pierwszy region: następnik przylega, ale jego przesunięcie (0) nie daje wartości nieujemnej
+        assert_eq!(file_offsets(&files, 0x1000), vec![0x8000]);
+        // sąsiad innego pliku nie jest brany pod uwagę
+        assert_eq!(file_offsets(&files, 0xa000), vec![0x500]);
+        assert!(file_offsets(&files, 0x7777).is_empty());
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn own_threads_have_registers_and_a_parked_thread_stands_after_a_kernel_call() {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let t = std::thread::spawn(move || { let _ = rx.recv(); });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let p = MacProcess::open(std::process::id()).unwrap();
+        let set = p.thread_frames();
+        assert!(set.regs.len() >= 2 && set.unread == 0, "{} {}", set.regs.len(), set.unread);
+        // wątek czekający na kanał stoi tuż za wejściem do jądra: przed adresem instrukcji jest svc #0x80
+        let waiting = set.regs.iter().filter(|r| {
+            let mut ins = [0u8; 4];
+            let pc = r.pc & ((1 << 47) - 1);
+            p.read_exact_at(pc - 4, &mut ins) && ins == [0x01, 0x10, 0x00, 0xd4]
+        }).count();
+        assert!(waiting >= 1, "żaden wątek nie stoi za wejściem do jądra");
+        assert!(set.regs.iter().all(|r| r.sp != 0 && r.tid != 0));
+        drop(tx);
+        t.join().unwrap();
     }
 
     #[test]

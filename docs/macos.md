@@ -2,7 +2,7 @@
 
 Polish version: [pl/macos.md](pl/macos.md).
 
-Status: **first version of live process scanning** (new in 0.2.0). Built and tested natively on Apple Silicon (arm64), macOS 26. Intel Macs, older macOS versions and x86_64 processes running under Rosetta were not tested.
+Status: **live process scanning** (new in 0.2.0), with the same detectors as on Windows except for concepts macOS does not have. Built and tested natively on Apple Silicon (arm64), macOS 26. Intel Macs, older macOS versions and x86_64 processes running under Rosetta were not tested.
 
 ## Build
 
@@ -11,6 +11,18 @@ cargo build --release -p nanshe-cli            # add --features llm for the inte
 cargo test --workspace --features nanshe-cli/llm
 scripts/e2e-macos.sh                           # end-to-end tests with synthetic samples
 ```
+
+## Package
+
+```sh
+scripts/package-macos.sh [directory]   # builds nanshe-<version>-macos-arm64.tar.gz
+tar -xzf nanshe-<version>-macos-arm64.tar.gz && cd nanshe-<version>-macos-arm64
+./install.sh [target directory]        # default ~/.local/nanshe
+```
+
+The package contains the program (with the LLM layer), the knowledge base, the entitlements file, licences and a list of SHA-256 hashes. The installer verifies the hashes of all files (a changed file or a file not on the list stops the installation), copies the files to the target directory, removes the downloaded-from-the-network mark from the program and signs it locally with the debugger entitlement. It changes nothing outside the target directory; uninstalling means removing that directory.
+
+The package is not signed with a publisher identity and is not notarised (that requires an Apple developer account). Checked on 2026-11-28 on the computer it was built on; I did not check installation on another Mac.
 
 ## What access macOS gives
 
@@ -39,24 +51,92 @@ A process that cannot be opened is listed in the result as inaccessible, with th
 
 `nanshe map` (the interactive memory map) works on macOS with the same access rules.
 
-Detectors that apply: `RWX`, `X-PRIV`, `ENT-X`, `HDR` (Mach-O, PE and ELF headers in memory without a file) and `SHC` (on arm64: a direct system call, `svc #0x80` with the call number set just before it, in code without a file).
+Detectors that apply:
+
+| Tag | Points | Condition on macOS |
+|---|---|---|
+| `RWX` | 30 | a writable and executable region (on Apple Silicon only `MAP_JIT`) |
+| `X-PRIV` | 30 | executable memory without a file |
+| `ENT-X` | 20/30 | high entropy in an executable region |
+| `HDR` | 40 | a Mach-O, PE or ELF header in memory without a file |
+| `SHC` | 40/20 | on arm64: a direct system call (`svc #0x80` with the call number set just before it) in code without a file |
+| `THR-PRIV` | 40 | a thread waits in the kernel and its call stack returns to memory without a file (see "Thread call stacks") |
+| `IMG-MOD` | 40 | code from a file changed in memory (see "Code from a file changed in memory") |
+| `X-TMP` | 30 | an executable mapping of a file from `/private/tmp`, `/private/var/tmp` or `/Users/Shared` |
+
+`X-TMP` does not cover the per-user temporary directory (`/private/var/folders`): the system runs programs downloaded from the network from there on first start, and updaters run there. A program started from such a directory is therefore not scored.
+
+### Thread call stacks
+
+On Apple Silicon the scanner reads the registers of all threads of a process (`task_threads`, `thread_get_state`) without suspending the threads and, for every thread standing right after a kernel entry (`svc #0x80`) in code from a file, walks the stack along the chain of frames (register x29 points at a pair: previous frame, return address).
+
+| Where the stack returns | Result |
+|---|---|
+| code from a file (the whole stack) | nothing |
+| executable memory without a file | `THR-PRIV` 40; nothing in a process with evidence of permitted JIT (`jit:macos-allow-jit`) |
+| non-executable memory without a file | `THR-PRIV` 40, also in a process with JIT: this is what code hidden while sleeping looks like |
+
+- Only threads whose instruction address and stack pointer are the same before and after the walk are counted.
+- A pointer signature in the upper address bits (arm64e) is discarded before an address is judged.
+- A doubtful result is abandoned with a reason: a frame pointer that is misaligned, goes backwards or lies below the stack pointer (`stack-bounds`), a failed read (`stack-read`), a return address outside the map (`outside-map`) or inside the thread's own stack region (`own-stack`), more than 1024 frames (`frame-limit`), registers that changed meanwhile (`moved`).
+- Coverage is in the result (field `stacks`) and in the report ("Thread stacks"), with the same counters as on Windows ([windows.md](windows.md)).
+- macOS does not expose the start address of a thread, so that part of `THR-PRIV` (known from Windows) does not occur here.
+
+Measurement on the development workstation (2026-11-28, ordinary user, 682 processes of which 19 readable, 33 s): registers of 226 threads read, none unread; 224 waited in the kernel, 200 stacks were walked to the end, none returned outside code from a file, 24 were abandoned. Of the abandoned ones 23 belong to two programs written in Go (`stack-bounds` and `outside-map`): the Go runtime switches a thread to a separate stack and the chain of frames breaks. This is one measurement on one workstation, without other users' processes.
+
+Limitations: a spoofed chain of frames bypasses this check; code compiled without a frame pointer breaks the chain (the stack is then abandoned or ends earlier than it should); stacks of Go programs mostly cannot be walked; threads running at the moment of the scan, Intel Macs and processes under Rosetta are not covered.
+
+### Code from a file changed in memory
+
+For every executable, non-writable region from a file the scanner checks whether the kernel reports pages written by the process in it (private copies of file pages). Only then does it read the region and compare it with the file at the same path, provided it is still the same file (device and inode from the region description).
+
+- Contents differ from the file: `IMG-MOD` 40 with the number of differing bytes and the address of the first.
+- Contents equal the file (a page written with the same contents): no finding.
+- The file was replaced on disk after mapping, or the region could not be read in full: `IMG-MOD` 40 with a note that the contents were not compared.
+- Program code on arm64 is not changed at load time, so the benign differences known from Windows (relocations) do not exist here; the weight is therefore full for every file.
+- File offset: for a page the process gained write access to by a copying protection change, the kernel reports offset zero (observed). The scanner therefore also considers offsets derived from neighbouring regions of the same file and takes the one at which the file is closest to memory.
+- System libraries from the shared memory (dyld shared cache) are not compared: a changed page of theirs stops being part of the shared mapping and is reported as `X-PRIV`.
+
+In the measurement of 2026-11-28 (19 readable processes) `IMG-MOD` did not occur once. Known benign sources I did not measure: a debugger setting breakpoints and tools that hook functions in program code.
+
+### System context
+
+For a process with a finding of weight "suspicious" or higher the scan additionally collects, by kernel queries only:
+
+| What | From |
+|---|---|
+| parent, ancestors, children, user | `proc_pidinfo` (`PROC_PIDT_SHORTBSDINFO`) for all processes |
+| start time, thread count | `PROC_PIDTBSDINFO`, `PROC_PIDTASKINFO` |
+| command line | `sysctl` `KERN_PROCARGS2` (contents come from process memory, so a hint only) |
+| working directory | `PROC_PIDVNODEPATHINFO` |
+| program file: size, modification time, owner, mode, SHA-256 | path from `proc_pidpath`, file read from disk |
+| descriptors: total count and the first 300 with their type; files with path and a "deleted" mark | `PROC_PIDLISTFDS`, `PROC_PIDFDVNODEPATHINFO` |
+| TCP and UDP sockets (IPv4, IPv6) with addresses and state, local sockets with path | `PROC_PIDFDSOCKETINFO` |
+| code signature and notable entitlements | `csops` |
+| system boot time | `sysctl` `kern.boottime` |
+
+Descriptors, sockets and the working directory of another user's process are available to root only; when the system refuses, the result says so. Pipes and other descriptor types are recorded without a name. The program file is read from the path given by the kernel: after the file is replaced on disk the hash describes the new file, not the running one.
 
 Notes for reading results:
 
 - On Apple Silicon an ordinary program cannot have memory that is writable and executable at once. `RWX` therefore means a JIT region (`MAP_JIT`), which browsers, JavaScript runtimes and virtual machines legitimately have.
 - **Reduced weight for JIT regions rests on evidence from the system, not on program names.** JIT findings get a reduced weight (token `jit:macos-allow-jit`) only when four facts hold: a valid signature, a hardened runtime, the `allow-jit` entitlement and a publisher identity (a team identifier from a certificate issued by Apple, or an Apple platform binary). The kernel checks all of them. A locally signed program gets no reduction even with the entitlement: anyone can sign their own program that way. A publisher identity says who signed the program, not that the program is harmless.
 
-## Not implemented yet
+## What is missing compared with Windows
 
-- Network connections and open files of a process. Available now: parent and child processes, user, start time, thread count, command line, code signature state and notable entitlements.
-- Thread start addresses (`THR-PRIV`) and comparison of code with the file on disk (`IMG-MOD`).
-- Core dumps of macOS processes (Mach-O core files).
-- A signed and notarised package.
+- Thread start address: macOS does not expose it. Thread stacks are examined (above).
+- Core dumps of macOS processes (Mach-O core files): not yet.
+- A publisher signature and notarisation of the package: no; the package is signed locally at installation (see "Package"). There is no system installer (a counterpart of the MSI).
+- Region allocation description (`allocation`) and `GUARD-X`: Windows concepts with no counterpart in the macOS memory map.
+- Handles to other processes (on macOS: task ports of other processes): not collected.
 
 ## Tests
 
-- Unit tests of the backend: the layout of the kernel structure, region classification, the exact-region rule for file names, and a scan of the test process itself (listing, map, reading own data and own code, the shared cache label).
-- `scripts/e2e-macos.sh`: samples `clean`, `data-noise`, `rx-stage`, `rx-lowent`, `macho`, `jit`, `all`; refusal for a protected process; a missing process; Polish and English reports with macOS verification steps; a scan of all processes.
+- Unit tests of the backend: the layout of the kernel structure, region classification, the exact-region rule for file names, a scan of the test process itself (listing, map, reading own data and own code, the shared cache label), registers of own threads, context of the own process (working directory, program file, TCP and UDP sockets, an open and a deleted file), kernel descriptions of descriptors, and file offsets derived from neighbouring regions.
+- Analyzer tests: the walk along the chain of frames (`fpwalk`) and the judgement of stacks of a macOS process on synthetic data, `X-TMP` for macOS directories.
+- `scripts/e2e-macos.sh`: samples `clean`, `data-noise`, `rx-stage`, `rx-lowent`, `shc`, `macho`, `jit`, `all`, `patch` (one byte of the program's own code changed in memory: `IMG-MOD` with a one-byte difference), `touch` (the same page written with the same contents: no finding), `stack-rx` and `stack-masked` (a thread waiting in the kernel with a stack returning to memory without a file), `rx-file` (a program started from `/private/tmp`), `ctx` (listening socket, connection, open file, deleted file, child process); refusal for a protected process; a missing process; Polish and English reports with macOS verification steps; a scan of all processes.
+- The knowledge base verification steps for `THR-PRIV` (`sample`), `IMG-MOD` (`vmmap`, `codesign --verify`) and `X-TMP` were run on samples on 2026-11-28; both `lldb` steps (saving a region to a file, disassembly before an address) were run as root on 2026-11-29 on the `shc` sample: the 16384 byte region was saved in full and the process kept running after detach.
+- As root (2026-11-29, 694 processes, 31 s) 19 processes were readable, without root on the same day 17: one process of user `root` and one of `_tor` were added, the rest is protected by the system regardless of privileges. Stacks: 236 threads read, 234 waited in the kernel, 211 walked to the end, 0 outside code from a file, 23 abandoned. The `stack-rx`, `patch` and `ctx` samples run as user `nobody` gave the expected findings and context (sockets, open files, child process) when scanned as root; the scanner of an ordinary user was refused access to them (exit code 2).
 - Not covered: root, other users' processes, Intel Macs, Rosetta, real malware.
 
 ## As an analyst workstation

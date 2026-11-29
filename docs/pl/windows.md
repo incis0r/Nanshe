@@ -158,7 +158,7 @@ Pomiar na stacji testowej (2026-11-25, skan na żywo, 229 procesów, 35 s): odcz
 
 Przyczyna 408 nieodczytanych wątków (ustalona 2026-11-27 osobnym odczytem na dwóch stacjach): były to wątki już zakończone, których obiekty istnieją, dopóki jakiś program trzyma ich uchwyt (na pierwszej stacji 430 z 431 wątków z błędem odczytu, na drugiej 193 ze 193; najwięcej w procesach usług). Taki wątek nie ma stosu do zbadania, więc licznik go już nie obejmuje. Ten sam skan po zmianie (228 procesów, 39 s): 1857 wątków odczytanych, 1 nieodczytany (`LsaIso.exe`, proces izolowany przez system), 1855 czekających, 1813 stosów odwiniętych do dna, 42 wracające poza moduły, żadnego porzuconego.
 
-Ograniczenia: sfałszowany stos (podstawione ramki wracające do obrazów modułów) omija tę kontrolę; kod wstrzyknięty do procesu z JIT, wracający do pamięci wykonywalnej, nie różni się od kodu środowiska; wątki działające w chwili skanu, procesy 32-bitowe, Linux i macOS nie są objęte.
+Ograniczenia: sfałszowany stos (podstawione ramki wracające do obrazów modułów) omija tę kontrolę; kod wstrzyknięty do procesu z JIT, wracający do pamięci wykonywalnej, nie różni się od kodu środowiska; wątki działające w chwili skanu, procesy 32-bitowe i Linux nie są objęte. Na macOS (Apple Silicon) stosy są badane inną metodą, po łańcuchu ramek ([macos.md](macos.md)).
 
 ### Rezerwacja regionu ze znaleziskiem
 

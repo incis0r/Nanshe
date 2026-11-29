@@ -158,7 +158,7 @@ Measurement on the test host (2026-11-25, live scan, 229 processes, 35 s): regis
 
 The cause of the 408 unread threads (established 2026-11-27 by a separate read on two hosts): they were threads that had already exited, whose objects exist as long as some program holds their handle (430 of 431 threads with a read error on the first host, 193 of 193 on the second; most of them in service processes). Such a thread has no stack to examine, so the counter no longer includes it. The same scan after the change (228 processes, 39 s): 1857 threads read, 1 not read (`LsaIso.exe`, a process isolated by the system), 1855 waiting, 1813 stacks unwound to the bottom, 42 returning outside modules, none abandoned.
 
-Limitations: a spoofed stack (planted frames that return to module images) bypasses this check; code injected into a process with JIT that returns to executable memory does not differ from the runtime's own code; threads running at the moment of the scan, 32-bit processes, Linux and macOS are not covered.
+Limitations: a spoofed stack (planted frames that return to module images) bypasses this check; code injected into a process with JIT that returns to executable memory does not differ from the runtime's own code; threads running at the moment of the scan, 32-bit processes and Linux are not covered. On macOS (Apple Silicon) stacks are examined by a different method, along the chain of frames ([macos.md](macos.md)).
 
 ### Reservation of a region with a finding
 

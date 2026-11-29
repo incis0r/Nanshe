@@ -50,8 +50,8 @@ Procesy są odczytywane kolejno, więc nie jest to atomowa migawka systemu.
 JSON i HTML zawierają nazwy procesów, hosta i ścieżki: traktuj je jako dane wrażliwe.
 
 W kontenerze użyj `scripts/dev.sh cargo run -p nanshe-cli -- map --no-open`; wynik opisuje
-procesy **kontenera**, a HTML otwórz na hoście. Live działa na Linux/Windows; macOS pozostaje
-stacją analityka z opcją `--input`.
+procesy **kontenera**, a HTML otwórz na hoście. Live działa na Linux, Windows i macOS (na macOS w granicach
+dostępu, jaki daje system; zob. [docs/pl/macos.md](docs/pl/macos.md)).
 
 ## Użycie
 

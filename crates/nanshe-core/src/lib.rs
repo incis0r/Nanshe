@@ -177,6 +177,15 @@ pub struct ThreadRegs { pub tid: u32, pub rip: u64, pub gpr: [u64; 16], pub know
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct ThreadSet { pub regs: Vec<ThreadRegs>, pub unread: u32 }
 
+/// Rejestry wątku arm64 potrzebne do przejścia łańcucha ramek stosu: adres instrukcji, rejestr powrotu,
+/// wskaźnik ramki i wskaźnik stosu. Wartości mogą nieść podpis wskaźnika w starszych bitach (arm64e).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FrameRegs { pub tid: u32, pub pc: u64, pub lr: u64, pub fp: u64, pub sp: u64 }
+
+/// Rejestry wątków procesu arm64 i liczba żyjących wątków, których rejestrów źródło nie umiało odczytać.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct FrameSet { pub regs: Vec<FrameRegs>, pub unread: u32 }
+
 /// Rezerwacja przestrzeni adresowej (Windows: jedno wywołanie przydziału albo jedno mapowanie, czyli
 /// jeden opis regionu w jądrze). Kilka regionów o różnej ochronie może należeć do jednej rezerwacji.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -186,7 +195,7 @@ pub struct Allocation { pub base: u64, pub size: u64 }
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct AllocInfo { pub base: u64, pub size: u64, pub regions: u32 }
 
-/// Ile stosów wątków procesu udało się zbadać (Windows x64). Brak znalezisk znaczy coś tylko wtedy,
+/// Ile stosów wątków procesu udało się zbadać (Windows x64, macOS arm64). Brak znalezisk znaczy coś tylko wtedy,
 /// gdy stosy faktycznie odwinięto do dna.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct StackStats {
@@ -235,6 +244,9 @@ pub trait MemorySource {
     /// Rejestry wątków odczytane bez wstrzymywania procesu; pusta lista, gdy źródło ich nie udostępnia.
     /// Wartości wątku, który właśnie działa, mogą być niespójne: odbiorca sprawdza je sam.
     fn thread_regs(&self) -> ThreadSet { ThreadSet::default() }
+    /// Rejestry wątków arm64 (macOS) odczytane bez wstrzymywania procesu; pusty zbiór, gdy źródło ich nie
+    /// udostępnia. Wartości wątku, który właśnie działa, mogą być niespójne: odbiorca sprawdza je sam.
+    fn thread_frames(&self) -> FrameSet { FrameSet::default() }
     /// Rezerwacje przestrzeni adresowej posortowane po adresie; pusta lista, gdy źródło ich nie zna.
     fn allocations(&self) -> Vec<Allocation> { Vec::new() }
     /// Ile bajtów kodu z pliku zostało w tym regionie zmienionych w pamięci (strony, które przestały
