@@ -11,7 +11,7 @@ cd "$SRC"
 [ -f SHA256SUMS ] || { echo "BŁĄD: brak pliku SHA256SUMS; paczka jest niepełna"; exit 1; }
 shasum -a 256 -c SHA256SUMS > /dev/null 2>&1 || { echo "BŁĄD: skróty plików paczki się nie zgadzają; nie instaluję"; exit 1; }
 # lista skrótów musi obejmować każdy plik paczki: plik spoza listy nie jest kopiowany
-EXTRA=$(find . -type f ! -name SHA256SUMS | sed 's#^\./##' | while IFS= read -r f; do grep -q "  $f\$" SHA256SUMS || echo "$f"; done)
+EXTRA=$(find . -type f ! -name SHA256SUMS | sed 's#^\./##' | while IFS= read -r f; do cut -c67- SHA256SUMS | grep -qxF -- "$f" || echo "$f"; done)
 [ -z "$EXTRA" ] || { echo "BŁĄD: pliki spoza listy skrótów: $EXTRA"; exit 1; }
 mkdir -p "$DEST"
 cp nanshe debugger.entitlements LICENSE NOTICE LICENSE-DejaVu.txt "$DEST/"

@@ -23,7 +23,7 @@ const WORLD_WRITABLE_DIRS: [&str; 8] = ["/tmp/", "/var/tmp/", "/dev/shm/", "/run
 /// (/private/var/folders) celowo nie jest na liście: stamtąd system uruchamia programy pobrane z sieci
 /// (przeniesienie aplikacji przy pierwszym uruchomieniu) i działają programy aktualizujące.
 const MAC_WORLD_WRITABLE_DIRS: [&str; 4] = ["/private/tmp/", "/private/var/tmp/", "/tmp/", "/Users/Shared/"];
-fn is_kernel_special(r: &Region) -> bool {
+pub(crate) fn is_kernel_special(r: &Region) -> bool {
     matches!(r.label.as_deref(), Some("[vdso]") | Some("[vvar]") | Some("[vsyscall]") | Some("[vvar_vclock]") | Some("[sigpage]") | Some("[vectors]") | Some("[uprobes]"))
 }
 
@@ -194,13 +194,15 @@ impl Detector for ThrPriv {
 struct StkPriv;
 impl Detector for StkPriv {
     fn id(&self) -> &'static str { "stk-priv" }
-    fn applies(&self, i: &nanshe_core::SourceInfo) -> bool { i.os == "windows" || i.os == "macos" }
+    fn applies(&self, i: &nanshe_core::SourceInfo) -> bool { i.os == "windows" || i.os == "macos" || i.os == "linux" }
     fn scan(&self, r: &Region, _d: &[u8], ctx: &Ctx) -> Vec<Finding> {
         if ctx.returns.is_empty() || r.backing.is_some() { return vec![]; }
         if r.is_x() && ctx.allow.is_some() { return vec![]; }
         let tids = ctx.returns.iter().take(4).map(|t| t.tid.to_string()).collect::<Vec<_>>().join(", ");
         let more = if ctx.returns.len() > 4 { trf!(" i {} kolejnych", " and {} more", ctx.returns.len() - 4) } else { String::new() };
-        let what = if r.is_x() { tr!("czeka w jądrze, a jego stos wywołań wraca do kodu w pamięci bez pliku", "waits in the kernel and its call stack returns to code in memory not backed by a file") }
+        // Linux: stos jest przeszukiwany, a nie odwijany ramka po ramce (jądro nie udostępnia wskaźnika ramki)
+        let what = if ctx.info.os == "linux" { tr!("czeka w jądrze, a na jego stosie jest adres powrotu do kodu w pamięci bez pliku (tuż za instrukcją wywołania)", "waits in the kernel and its stack holds a return address into code in memory not backed by a file (right after a call instruction)") }
+            else if r.is_x() { tr!("czeka w jądrze, a jego stos wywołań wraca do kodu w pamięci bez pliku", "waits in the kernel and its call stack returns to code in memory not backed by a file") }
             else { tr!("czeka w jądrze, a jego stos wywołań wraca do pamięci bez pliku, która nie jest wykonywalna (tak wygląda kod ukryty na czas uśpienia)", "waits in the kernel and its call stack returns to memory not backed by a file that is not executable (this is what code hidden while sleeping looks like)") };
         vec![ctx.finding(self.id(), "THR-PRIV", r, ctx.returns[0].addr, PAGE as u64, 40, trf!("wątek {tids}{more} {what}", "thread {tids}{more} {what}"))]
     }
@@ -258,10 +260,18 @@ impl Detector for EntX {
         let total = ctx.page_entropy.len();
         let plain_file = r.backing.is_some() && !r.backing_deleted && !is_memfd(r);
         let sparse = plain_file && (n as f32) < cfg.ent_file_fraction * total as f32;
-        if sparse { w = 10; }
+        // Biblioteka z katalogu pakietów w procesie o potwierdzonym pliku programu: duży udział stron o wysokiej
+        // entropii to tablice stałych kryptograficznych albo kompresji złączone z kodem w jednym segmencie
+        // (libhogweed w sześciu procesach PostgreSQL, studium przypadku 2026-11-30). Strony zmienione w pamięci
+        // zgłasza osobno IMG-MOD. Obniżka nie dotyczy pliku programu samego procesu (spakowany program to
+        // klasyczny przypadek pełnej wagi) ani regionu zapisywalnego.
+        let packaged = plain_file && !sparse && !r.is_w() && ctx.info.os == "linux" && ctx.info.exe_verified && !ctx.info.exe_deleted
+            && r.backing.as_deref().is_some_and(|p| PACKAGE_DIRS.iter().any(|d| p.starts_with(d)) && !p.contains("/../") && Some(p) != ctx.info.exe.as_deref());
+        if sparse || packaged { w = 10; }
         let mut f = ctx.finding(self.id(), "ENT-X", r, r.base + (idx * PAGE) as u64, PAGE as u64, w,
             trf!("{lvl} entropia w regionie wykonywalnym: max {max:.2}, stron powyżej progu: {n} z {total}{}", "{lvl} entropy in an executable region: max {max:.2}, pages above threshold: {n} of {total}{}",
-                if sparse { tr!(" (pojedyncze strony w kodzie z pliku: niska waga)", " (isolated pages in code from a file: low weight)") } else { "" }));
+                if sparse { tr!(" (pojedyncze strony w kodzie z pliku: niska waga)", " (isolated pages in code from a file: low weight)") }
+                else if packaged { tr!(" (biblioteka z katalogu pakietów w procesie o potwierdzonym pliku programu: zwykle tablice stałych, niska waga)", " (library from a package directory in a process with a verified program file: usually constant tables, low weight)") } else { "" }));
         f.id = format!("{}:{:x}:ENT-X", ctx.pid_str(), r.base);
         f.entropy = Some(round2(max));
         vec![f]
@@ -569,7 +579,7 @@ const SANDBOX_THUNKS_MAX: u64 = 0x1_0000;
 
 /// Klasa wzorca i adres pierwszego trafienia.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum ShcClass { Peb, ApiHash, SyscallStub, GetPc, StagerPrologue, Execve, Svc }
+pub(crate) enum ShcClass { Peb, ApiHash, SyscallStub, IndirectSyscall, GetPc, StagerPrologue, Execve, Svc }
 
 impl ShcClass {
     fn label(self) -> &'static str {
@@ -577,6 +587,7 @@ impl ShcClass {
             ShcClass::Peb => tr!("odczyt adresu PEB (lista załadowanych bibliotek bez pytania systemu)", "read of the PEB address (list of loaded libraries without asking the system)"),
             ShcClass::ApiHash => tr!("pętla skrótów nazw funkcji (ROR 13)", "function-name hashing loop (ROR 13)"),
             ShcClass::SyscallStub => tr!("bezpośrednie wywołanie jądra Windows poza ntdll", "direct Windows system call outside ntdll"),
+            ShcClass::IndirectSyscall => tr!("pośrednie wywołanie jądra Windows: numer wywołania ustawiony przed skokiem pośrednim", "indirect Windows system call: call number set before an indirect jump"),
             ShcClass::GetPc => tr!("ustalanie własnego adresu (call/pop albo fnstenv)", "finding its own address (call/pop or fnstenv)"),
             ShcClass::StagerPrologue => tr!("prolog znanego etapu ładującego (Metasploit, Cobalt Strike)", "prologue of a known loader stage (Metasploit, Cobalt Strike)"),
             ShcClass::Execve => tr!("bezpośrednie wywołanie execve jądra Linux", "direct Linux execve system call"),
@@ -609,6 +620,11 @@ pub(crate) fn shc_x86(d: &[u8]) -> Vec<(ShcClass, usize)> {
             0xc1 if matches!(w[1], 0xc8..=0xcf) && w[2] == 0x0d && (has_near(d, i.saturating_sub(24), 56, &[0x3c, 0x61]) || has_near(d, i.saturating_sub(24), 56, &[0xac])) && has_near(d, i, 12, &[0x01]) => add(ShcClass::ApiHash, i, &mut out),
             // mov r10, rcx; mov eax, numer; ... syscall: wejście do jądra Windows skopiowane poza ntdll
             0x4c if w.len() >= 8 && w[1..4] == [0x8b, 0xd1, 0xb8] && w[6..8] == [0, 0] && has_near(d, i + 8, 24, &[0x0f, 0x05]) => add(ShcClass::SyscallStub, i, &mut out),
+            // To samo bez instrukcji syscall w ładunku: po ustawieniu numeru skok pośredni do gotowego „syscall; ret"
+            // w ntdll (jmp rejestr: ff e0..e7, z przedrostkiem 41 dla r8..r15; jmp [rip+x]: ff 25). W buforze nie ma
+            // wtedy bajtów 0f 05, więc wzorzec powyżej go nie widzi.
+            0x4c if w.len() >= 10 && w[1..4] == [0x8b, 0xd1, 0xb8] && w[6..8] == [0, 0]
+                && d[i + 8..(i + 8 + 24).min(d.len())].windows(2).any(|j| j[0] == 0xff && (matches!(j[1], 0xe0..=0xe7) || j[1] == 0x25)) => add(ShcClass::IndirectSyscall, i, &mut out),
             // call $+5; pop reg
             0xe8 if w[1..5] == [0, 0, 0, 0] && matches!(w[5], 0x58..=0x5f) => add(ShcClass::GetPc, i, &mut out),
             // fldz/fld1...; fnstenv [esp-0xc]
@@ -660,7 +676,7 @@ impl Detector for Shc {
         // jako taka przeglądarka sama kopia wejścia do jądra nie jest sygnałem; z inną klasą nadal jest.
         // Dodatkowo region musi wyglądać jak tablica przejść piaskownicy: mały i niezapisywalny (zmierzone: zawsze
         // 4 KiB, r-x). Większy albo zapisywalny region z takim kodem zachowuje pełną wagę także w przeglądarce.
-        let sandbox = hits.len() == 1 && hits[0].0 == ShcClass::SyscallStub && r.size <= SANDBOX_THUNKS_MAX && !r.is_w()
+        let sandbox = hits.len() == 1 && matches!(hits[0].0, ShcClass::SyscallStub | ShcClass::IndirectSyscall) && r.size <= SANDBOX_THUNKS_MAX && !r.is_w()
             && ctx.allow.map(|a| CHROMIUM_TOKENS.contains(&a)).unwrap_or(false);
         if sandbox { weight = 10; }
         let first = hits.iter().map(|h| h.1).min().unwrap_or(0);

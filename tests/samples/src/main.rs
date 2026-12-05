@@ -167,6 +167,36 @@ mod imp {
         mprotect_rx(p, len);
     }
 
+    /// Uśpiony kod bez pliku: wątek wykonuje kod z pamięci anonimowej, który woła funkcję biblioteki (`pause`)
+    /// i w niej czeka. Adres instrukcji wątku leży w bibliotece z pliku; zdradza go adres powrotu na stosie.
+    fn stack_return() {
+        let target = (libc::pause as usize as u64).to_le_bytes();
+        #[cfg(target_arch = "x86_64")]
+        let code: Vec<u8> = {
+            let mut c = vec![0x48, 0x83, 0xec, 0x08, 0x48, 0xb8];        // sub rsp, 8; mov rax, <pause>
+            c.extend(target);
+            c.extend([0xff, 0xd0, 0x48, 0x83, 0xc4, 0x08, 0xc3]);       // call rax; add rsp, 8; ret
+            c
+        };
+        #[cfg(target_arch = "aarch64")]
+        let code: Vec<u8> = {
+            // stp x29, x30, [sp, #-16]!; mov x29, sp; ldr x16, <pause>; blr x16; ldp x29, x30, [sp], #16; ret; .quad pause
+            let mut c: Vec<u8> = [0xa9bf7bfdu32, 0x910003fd, 0x58000090, 0xd63f0200, 0xa8c17bfd, 0xd65f03c0].iter().flat_map(|w| w.to_le_bytes()).collect();
+            c.extend(target);
+            c
+        };
+        let len = 16 * 1024;
+        let mut d = vec![0u8; len];
+        d[0x200..0x200 + code.len()].copy_from_slice(&code);
+        let p = anon(len, libc::PROT_READ | libc::PROT_WRITE);
+        fill(p, &d);
+        mprotect_rx(p, len);
+        let entry = p as usize + 0x200;
+        // SAFETY: pod adresem leży wpisany wyżej kod zgodny z konwencją wywołań platformy; region jest wykonywalny.
+        std::thread::spawn(move || unsafe { std::mem::transmute::<usize, extern "C" fn()>(entry)() });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+
     /// Ewazja: nagłówek ELF z e_type spoza zakresu 1..=4 (wymazany po załadowaniu). HDR głuchy.
     fn hdr_corrupt() {
         let mut d = vec![0u8; 4096];
@@ -320,6 +350,7 @@ mod imp {
             "rwx-lowent" => rwx_lowent(),
             "rx-stage" => rx_stage(),
             "shc" => shc(),
+            "stack-rx" => stack_return(),
             "patch" => patch_library(true),
             "touch" => patch_library(false),
             "hdr-corrupt" => hdr_corrupt(),

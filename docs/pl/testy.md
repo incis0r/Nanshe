@@ -18,8 +18,8 @@ Kod wyjścia skryptów e2e: 0 gdy wszystko zgodne, 1 gdy cokolwiek odbiega.
 
 | Warstwa | Wynik |
 |---|---|
-| Testy jednostkowe | 177 przechodzi (analyze 35, core 3, dump 9, kb 11, live 21, llm 40, report 39, vm 19) |
-| macOS (arm64, natywnie) | 183 testy jednostkowe (w tym 11 backendu macOS, uruchamiane tylko tam) oraz `scripts/e2e-macos.sh`: 13 próbek i 7 grup asercji dodatkowych; zob. [macos.md](macos.md) |
+| Testy jednostkowe | 181 przechodzi (analyze 38, core 4, dump 9, kb 11, live 21, llm 40, report 39, vm 19) |
+| macOS (arm64, natywnie) | 187 testów jednostkowych (w tym 11 backendu macOS, uruchamiane tylko tam) oraz `scripts/e2e-macos.sh`: 13 próbek i 7 grup asercji dodatkowych; zob. [macos.md](macos.md) |
 | Odczyt z hiperwizora (`nanshe vm`) | jedno uruchomienie na żywo na gościu Windows Server 2025 pod KVM (zob. [hiperwizor.md](hiperwizor.md)); bez automatycznego testu end-to-end |
 | Pełne skany na żywo, Linux | `nanshe scan --all` na 20 hostach jednego labu (19 x86_64, 1 arm64), 2026-11-23, przed strojeniem detekcji i po nim; żadnego procesu nie weryfikowano ręcznie |
 | e2e Linux (aarch64, kontener) | 16 próbek statycznych, 2 dynamiczne i 8 grup asercji dodatkowych |
@@ -75,6 +75,12 @@ Nie ma: zestawu oceny jakości modeli. Fuzzing jest opisany w sekcji „Fuzzing"
 - `exe_trust_requires_every_condition`: plik programu jest zaufany tylko, gdy spełnia wszystkie warunki naraz (właściciel root, brak zapisu dla grupy i innych, ten sam i-węzeł); zmiana jednego warunku odbiera zaufanie.
 - Stosy wątków, macOS arm64 (`fpwalk` w `nanshe-analyze`, 3 testy): łańcuch ramek w kodzie z pliku dochodzi do końca, adres powrotu w pamięci bez pliku jest znajdowany (także w rejestrze powrotu i z podpisem wskaźnika w starszych bitach); wątek, który nie stoi za wejściem do jądra w kodzie z pliku, nie jest oceniany; uszkodzone łańcuchy (niewyrównany, cofający się, zapętlony, za długi, z nieczytelną ramką, z adresem poza mapą) są porzucane z powodem. `macos_stack_of_a_waiting_thread_returning_to_memory_without_a_file_is_reported`: ta sama ocena przez cały skan procesu, z licznikami pokrycia, dowodem na JIT i kontrolą, że inne systemy nie są objęte.
 - `X-TMP` na macOS (`x_tmp_on_macos_flags_code_mapped_from_shared_temporary_directories`): `/private/tmp`, `/private/var/tmp`, `/Users/Shared`; katalog tymczasowy użytkownika i lista Linuksa nie.
+- Stosy wątków, Linux (`stackscan` w `nanshe-analyze`, 2 testy, oraz `linux_stack_holding_a_return_address_into_code_without_a_file_is_reported`): instrukcje wywołania przed adresem są rozpoznawane dla architektury (x86_64 `call` we wszystkich długościach ModRM, arm64 `bl`/`blr`; skoki, `push` i błędne długości nie); słowo stosu wskazujące pamięć wykonywalną bez pliku liczy się tylko tuż za instrukcją wywołania, nie w pamięci niewykonywalnej i nie poniżej wskaźnika stosu; środowisko JIT, wątek, który ruszył, i wątek nieczekający nie dają znaleziska; pokrycie mówi „przeszukane", nie „odwinięte".
+- `ENT-X` w bibliotece z pakietu (`ent_x_in_file_backed_code_needs_large_share`): waga 10 w procesie o potwierdzonym pliku programu; pełna waga dla niepotwierdzonego pliku programu, samego pliku programu, pliku spoza katalogów pakietów, ścieżki wychodzącej z katalogu i regionu zapisywalnego.
+- Pośrednie wywołania jądra (`shellcode_patterns_are_found_only_in_code_without_a_plain_file`): numer wywołania, a po nim skok przez rejestr albo przez pamięć, bez instrukcji `syscall` w buforze.
+- Priorytet (`priority_follows_findings_and_context_and_summary_is_calibrated`): kod z katalogu zapisywalnego dla wszystkich w programie systemowym daje P2, P1, gdy ten plik wskazuje `LD_PRELOAD` albo `LD_AUDIT`, P2 dla samej zmiennej albo gdy wskazuje inną bibliotekę; samo `LD_LIBRARY_PATH` nic nie zmienia.
+- Pliki wyników (`result_files_are_readable_by_the_owner_only_also_when_they_existed_with_wider_rights`, `nanshe-core`): prawa 0600 dla nowego pliku i dla istniejącego z 0644; urządzenie znakowe zachowuje swoje prawa.
+- Mutacje tych zabezpieczeń (2026-12-05): 13 z 15 złapanych; dwie, które przeżyły, nie zmieniają wyniku (adres równy początkowi regionu nie ma bajtów przed sobą; prawa podane przy tworzeniu są ustawiane ponownie zaraz po otwarciu).
 - Backend macOS (tylko tam, 4 nowe): `own_process_has_cwd_program_file_descriptors_and_sockets` (katalog roboczy, plik programu ze skrótem, gniazdo nasłuchujące, połączenie, UDP po IPv6, plik otwarty i usunięty, brak listy dla nieistniejącego procesu), `kernel_descriptions_of_descriptors_are_parsed_and_short_ones_rejected`, `file_offset_candidates_come_from_the_region_and_its_neighbours_of_the_same_file`, `own_threads_have_registers_and_a_parked_thread_stands_after_a_kernel_call`.
 - Wątki zakończone, Windows (`windows::exited_threads_are_not_counted_as_unread`, tylko na Windows x64): wątek, który się zakończył, zostaje na liście wątków procesu, dopóki ktoś trzyma jego uchwyt, a odczyt jego rejestrów kończy się błędem. Taki wątek nie jest liczony jako nieodczytany; wątki żyjące są odczytane.
 
@@ -271,6 +277,7 @@ Asercje dodatkowe:
 | `pe` | nagłówek PE w prywatnej pamięci R-X | 1 | `HDR`, `X-PRIV` | 70 |
 | `xmap` | wykonywalny widok sekcji bez pliku | 1 | `RWX`, `X-MAP` | 60 |
 | `rx-stage` | zapis do RW, potem R-X | 1 | `X-PRIV` | 30 |
+| `stack-rx` (Linux) | kod w anonimowej pamięci R-X woła `pause` z libc i tam czeka; adres powrotu na stosie wątku wskazuje ten kod | 1 | `THR-PRIV`, `X-PRIV` | 70 |
 | `thread` | prywatny region R-X i wątek z adresem startu w tym regionie, utworzony jako wstrzymany (nic się nie wykonuje) | 1 | `THR-PRIV`, `X-PRIV` | 70 |
 | `stack-rx` | wątek śpi w jądrze, a adres powrotu z `Sleep` na jego stosie wskazuje prywatny region R-X (adres startu wątku jest legalny; z regionu nic się nie wykonuje) | 1 | `THR-PRIV`, `X-PRIV` | 70 |
 | `stack-masked` | jak `stack-rx`, ale region jest RW z szumem o wysokiej entropii: kod ukryty na czas uśpienia | 1 | `THR-PRIV` | 40 |

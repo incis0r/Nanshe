@@ -36,7 +36,7 @@
    "tech": "Mapowanie wykonywalne bez ścieżki pliku w /proc/<pid>/maps (pamięć anonimowa), z wyłączeniem regionów jądra ([vdso] i podobnych)."
   },
   "THR-PRIV": {
-   "tech": "Adres instrukcji z /proc/<pid>/task/<tid>/syscall wskazuje region bez pliku. Oceniane są wyłącznie wątki oczekujące w wywołaniu systemowym."
+   "tech": "Adres instrukcji z /proc/<pid>/task/<tid>/syscall wskazuje region bez pliku. Oceniane są wyłącznie wątki oczekujące w wywołaniu systemowym. Dodatkowo stos każdego takiego wątku jest przeszukiwany od wskaźnika stosu w górę: słowo wskazujące pamięć wykonywalną bez pliku, tuż za instrukcją wywołania, jest adresem powrotu do takiego kodu (kod bez pliku wywołał funkcję, w której wątek czeka). Stos nie jest odwijany ramka po ramce, a adres powrotu do pamięci niewykonywalnej nie jest rozpoznawany."
   },
   "IMG-MOD": {
    "tech": "Wykonywalne, niezapisywalne mapowanie pliku z niezerowym polem Anonymous w /proc/<pid>/smaps (strony skopiowane przy zapisie)."

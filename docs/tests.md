@@ -18,8 +18,8 @@ Exit code of the e2e scripts: 0 when everything matches, 1 when anything deviate
 
 | Layer | Result |
 |---|---|
-| Unit tests | 177 pass (analyze 35, core 3, dump 9, kb 11, live 21, llm 40, report 39, vm 19) |
-| macOS (arm64, native) | 183 unit tests (11 of them for the macOS backend, which run only there) and `scripts/e2e-macos.sh`: 13 samples and 7 groups of additional assertions; see [macos.md](macos.md) |
+| Unit tests | 181 pass (analyze 38, core 4, dump 9, kb 11, live 21, llm 40, report 39, vm 19) |
+| macOS (arm64, native) | 187 unit tests (11 of them for the macOS backend, which run only there) and `scripts/e2e-macos.sh`: 13 samples and 7 groups of additional assertions; see [macos.md](macos.md) |
 | Hypervisor read (`nanshe vm`) | one live run against a Windows Server 2025 guest on KVM (see [hypervisor.md](hypervisor.md)); no automated end-to-end test |
 | Full live scans, Linux | `nanshe scan --all` on 20 hosts of one lab (19 x86_64, 1 arm64), 2026-11-23, before and after the detection tuning; no process was verified manually |
 | e2e Linux (aarch64, container) | 16 static samples, 2 dynamic and 8 groups of additional assertions |
@@ -75,6 +75,12 @@ Not present: a model quality evaluation set. Fuzzing is described in the section
 - `exe_trust_requires_every_condition`: the program file is trusted only when it meets all conditions at once (owner root, no write access for group and others, the same inode); changing one condition removes the trust.
 - Thread stacks, macOS arm64 (`fpwalk` in `nanshe-analyze`, 3 tests): a chain of frames in code from files reaches its end, a return address in memory without a file is found (also in the return register and with a pointer signature in the upper bits); a thread that does not stand after a kernel entry in code from a file is not judged; damaged chains (misaligned, going backwards, looping, too long, with an unreadable frame, with an address outside the map) are abandoned with a reason. `macos_stack_of_a_waiting_thread_returning_to_memory_without_a_file_is_reported`: the same judgement through a whole process scan, with coverage counters, JIT evidence and a control that other systems are not covered.
 - `X-TMP` on macOS (`x_tmp_on_macos_flags_code_mapped_from_shared_temporary_directories`): `/private/tmp`, `/private/var/tmp`, `/Users/Shared`; not the per-user temporary directory and not the Linux list.
+- Thread stacks, Linux (`stackscan` in `nanshe-analyze`, 2 tests, and `linux_stack_holding_a_return_address_into_code_without_a_file_is_reported`): call instructions before an address are recognised per architecture (x86_64 `call` in all ModRM lengths, arm64 `bl`/`blr`; jumps, pushes and wrong lengths are not); a stack word pointing into executable memory without a file counts only right after a call instruction, not in non-executable memory, not below the stack pointer; a JIT runtime, a thread that moved and a thread not waiting give no finding; the coverage says "searched", not "unwound".
+- `ENT-X` in a package library (`ent_x_in_file_backed_code_needs_large_share`): weight 10 in a process with a verified program file; full weight for an unverified program file, the program file itself, a file outside package directories, a path leaving the directory and a writable region.
+- Indirect system calls (`shellcode_patterns_are_found_only_in_code_without_a_plain_file`): the call number followed by a jump through a register or through memory, without a `syscall` instruction in the buffer.
+- Priority (`priority_follows_findings_and_context_and_summary_is_calibrated`): code from a world-writable directory in a system program gives P2, P1 when `LD_PRELOAD` or `LD_AUDIT` names that file, P2 for the variable alone or when it names another library; `LD_LIBRARY_PATH` alone changes nothing.
+- Result files (`result_files_are_readable_by_the_owner_only_also_when_they_existed_with_wider_rights`, `nanshe-core`): mode 0600 for a new file and for one that existed with 0644; a character device keeps its mode.
+- Mutations of these guards (2026-12-05): 13 of 15 caught; the two survivors do not change the result (an address equal to the start of a region has no bytes before it; the mode given at creation is set again right after opening).
 - macOS backend (there only, 4 new): `own_process_has_cwd_program_file_descriptors_and_sockets` (working directory, program file with hash, listening socket, connection, UDP over IPv6, an open and a deleted file, no list for a missing process), `kernel_descriptions_of_descriptors_are_parsed_and_short_ones_rejected`, `file_offset_candidates_come_from_the_region_and_its_neighbours_of_the_same_file`, `own_threads_have_registers_and_a_parked_thread_stands_after_a_kernel_call`.
 - Exited threads, Windows (`windows::exited_threads_are_not_counted_as_unread`, Windows x64 only): a thread that has exited stays on the thread list of the process as long as someone holds its handle, and reading its registers fails. Such a thread is not counted as unread; live threads are read.
 
@@ -271,6 +277,7 @@ Additional assertions:
 | `pe` | PE header in private R-X memory | 1 | `HDR`, `X-PRIV` | 70 |
 | `xmap` | executable section view without a file | 1 | `RWX`, `X-MAP` | 60 |
 | `rx-stage` | write to RW, then R-X | 1 | `X-PRIV` | 30 |
+| `stack-rx` (Linux) | code in anonymous R-X memory calls `pause` from libc and waits there; the return address on the thread's stack points at that code | 1 | `THR-PRIV`, `X-PRIV` | 70 |
 | `thread` | a private R-X region and a thread with its start address in that region, created suspended (nothing executes) | 1 | `THR-PRIV`, `X-PRIV` | 70 |
 | `stack-rx` | a thread sleeps in the kernel and the return address from `Sleep` on its stack points to a private R-X region (the thread start address is legitimate; nothing executes from the region) | 1 | `THR-PRIV`, `X-PRIV` | 70 |
 | `stack-masked` | like `stack-rx`, but the region is RW with high-entropy noise: code hidden while sleeping | 1 | `THR-PRIV` | 40 |

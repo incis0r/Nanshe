@@ -157,7 +157,7 @@ impl<'a> Runner<'a> {
                 Ok((v, notes)) => {
                     if let Some(p) = &cache {
                         if let Some(d) = p.parent() { let _ = std::fs::create_dir_all(d); }
-                        let _ = std::fs::write(p, &resp.text);
+                        let _ = nanshe_core::write_private(p, &resp.text);
                     }
                     return Run::Ok(v, notes);
                 }

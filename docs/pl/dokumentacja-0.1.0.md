@@ -281,7 +281,7 @@ Tekst ma dwie warstwy. Opis każdej cechy jest zrozumiały bez przygotowania z a
 | Priorytet | Kiedy |
 |---|---|
 | P1 | cecha, której nie tłumaczy środowisko kompilujące kod w locie (`THR-PRIV`, `HDR`, `MEMFD`, `GUARD-X`, `IMG-MOD` w module ochronnym), albo waga „wysokie" w procesie bez rozpoznanego takiego środowiska |
-| P2 | waga „wysokie" z rozpoznanym środowiskiem albo bez mapy pamięci; waga „podejrzane" w programie spoza katalogów systemowych |
+| P2 | waga „wysokie" z rozpoznanym środowiskiem albo bez mapy pamięci; waga „podejrzane" w programie spoza katalogów systemowych; kod z katalogu zapisywalnego dla wszystkich (`X-TMP`) w programie z katalogu systemowego; biblioteka wymuszona przez `LD_PRELOAD` albo `LD_AUDIT` (P1, gdy zmienna wskazuje plik z takiego katalogu zmapowany jako wykonywalny) |
 | P3 | pozostałe |
 
 Po 0.1.0: znalezisko, którego wagę detektor obniżył poniżej 30 (patrz „Obniżone wagi" w [linux.md](linux.md)), nie liczy się do P1, a procesy tego samego programu o tym samym zestawie cech, priorytecie i wadze mają jeden wiersz przeglądu („+N" przy numerze procesu) i jeden rozdział („i N podobnych").

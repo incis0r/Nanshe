@@ -187,8 +187,11 @@ fn stack_reason(token: &str) -> String {
 
 /// Pokrycie odwijania stosów jednym zdaniem: ile stosów faktycznie zbadano, a ilu się nie dało i dlaczego.
 fn stacks_text(st: &StackStats) -> String {
-    let mut t = trf!("{} wątków z odczytanymi rejestrami, {} czeka w wywołaniu jądra: {} odwiniętych do dna, {} z powrotem poza moduły, {} porzuconych",
-        "{} threads with registers read, {} waiting in a kernel call: {} unwound to the bottom, {} returning outside modules, {} abandoned", st.threads, st.waiting, st.complete, st.foreign, st.abandoned);
+    let mut t = if st.search_only {
+        trf!("{} wątków, {} czeka w wywołaniu jądra: {} stosów przeszukanych bez adresu powrotu do kodu bez pliku, {} z takim adresem, {} porzuconych",
+            "{} threads, {} waiting in a kernel call: {} stacks searched with no return address into code without a file, {} with such an address, {} abandoned", st.threads, st.waiting, st.searched, st.foreign, st.abandoned)
+    } else { trf!("{} wątków z odczytanymi rejestrami, {} czeka w wywołaniu jądra: {} odwiniętych do dna, {} z powrotem poza moduły, {} porzuconych",
+        "{} threads with registers read, {} waiting in a kernel call: {} unwound to the bottom, {} returning outside modules, {} abandoned", st.threads, st.waiting, st.complete, st.foreign, st.abandoned) };
     if !st.reasons.is_empty() {
         let mut why: Vec<(&String, &u32)> = st.reasons.iter().collect();
         why.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
@@ -218,6 +221,7 @@ pub fn build(scan: &ScanResult, llm: Option<&Value>, o: &Options) -> Doc {
     let mut stacks = StackStats::default();
     for st in scan.processes.iter().filter_map(|p| p.stacks.as_ref()) {
         stacks.unread += st.unread;
+        stacks.search_only |= st.search_only; stacks.searched += st.searched;
         stacks.threads += st.threads; stacks.waiting += st.waiting; stacks.complete += st.complete; stacks.foreign += st.foreign; stacks.abandoned += st.abandoned;
         for (k, n) in &st.reasons { *stacks.reasons.entry(k.clone()).or_insert(0) += n; }
     }
@@ -881,7 +885,10 @@ mod tests {
 
     #[test]
     fn stack_coverage_is_stated_with_reasons_for_abandoned_stacks() {
-        let st = StackStats { threads: 20, unread: 0, waiting: 18, complete: 15, foreign: 1, abandoned: 2, reasons: [("stack-read".to_string(), 1), ("przyszly-token".to_string(), 1)].into_iter().collect() };
+        let st = StackStats { threads: 20, unread: 0, waiting: 18, complete: 15, foreign: 1, abandoned: 2, searched: 0, search_only: false, reasons: [("stack-read".to_string(), 1), ("przyszly-token".to_string(), 1)].into_iter().collect() };
+        // Linux: stosy są przeszukiwane, a nie odwijane, i zdanie mówi to wprost
+        let lin = stacks_text(&StackStats { threads: 9, waiting: 7, searched: 6, foreign: 1, search_only: true, ..Default::default() });
+        assert!(lin.contains("6 stosów przeszukanych bez adresu powrotu do kodu bez pliku, 1 z takim adresem") && !lin.contains("odwiniętych"), "{lin}");
         let t = stacks_text(&st);
         assert_eq!(t, "20 wątków z odczytanymi rejestrami, 18 czeka w wywołaniu jądra: 15 odwiniętych do dna, 1 z powrotem poza moduły, 2 porzuconych (przyszly-token: 1; strona stosu poza pamięcią: 1)");
         assert!(stacks_text(&StackStats { unread: 6, ..st.clone() }).ends_with("strona stosu poza pamięcią: 1). Rejestrów 6 kolejnych wątków nie dało się odczytać, ich stosy nie zostały zbadane"));
@@ -1175,6 +1182,24 @@ mod tests {
         low.context = Some(ProcessContext { user: Some("root (uid 0)".into()), sockets: vec![Socket { proto: "tcp".into(), local: "10.0.0.1:1".into(), remote: Some("203.0.113.9:443".into()), state: None }], ..Default::default() });
         let (pl, why_l, _) = priority(&low, &kb, Severity::Suspicious);
         assert!(pl == "P2" && why_l.iter().any(|w| w.contains("wysokimi uprawnieniami")) && why_l.iter().any(|w| w.contains("adresami zdalnymi")), "{why_l:?}");
+
+        // kod z katalogu tymczasowego w programie systemowym: P2; wymuszony zmienną LD_PRELOAD: P1; sama zmienna: P2
+        let tmp = |env: Option<(&str, &str)>, lib: Option<&str>| {
+            let mut q = base(true); q.max_severity = Severity::Suspicious; q.regions[0].severity = Severity::Suspicious; q.regions[0].score = 30;
+            if let Some(l) = lib { q.regions[0].region.backing = Some(l.into()); q.regions[0].findings[0].tag = "X-TMP".into(); q.regions[0].findings[0].weight = 30; }
+            q.context = Some(ProcessContext { flags: env.map(|(k, v)| (k.to_string(), v.to_string())).into_iter().collect(), ..Default::default() });
+            priority(&q, &kb, Severity::Suspicious)
+        };
+        assert_eq!(tmp(None, None).0, "P3");
+        let (a, why_a, _) = tmp(None, Some("/tmp/libx.so"));
+        assert!(a == "P2" && why_a[0].contains("/tmp/libx.so"), "{why_a:?}");
+        let (b, why_b, step_b) = tmp(Some(("zmienna LD_PRELOAD", "/usr/lib/libjemalloc.so /tmp/libx.so")), Some("/tmp/libx.so"));
+        assert!(b == "P1" && why_b[0].contains("LD_PRELOAD") && step_b.contains("zrzut pamięci"), "{why_b:?}");
+        assert_eq!(tmp(Some(("env LD_AUDIT", "/tmp/libx.so")), Some("/tmp/libx.so")).0, "P1");
+        assert_eq!(tmp(Some(("zmienna LD_PRELOAD", "/usr/lib/libjemalloc.so")), None).0, "P2");
+        // zmienna wskazuje inną bibliotekę niż ta z katalogu tymczasowego: nie ma dowodu wymuszenia, zostaje P2
+        assert_eq!(tmp(Some(("zmienna LD_PRELOAD", "/usr/lib/libjemalloc.so")), Some("/tmp/libx.so")).0, "P2");
+        assert_eq!(tmp(Some(("zmienna LD_LIBRARY_PATH", "/opt/app/lib")), None).0, "P3", "sama ścieżka wyszukiwania bibliotek nie podnosi priorytetu");
 
         // podsumowanie dla decydenta: P1 każe zabezpieczyć zrzut; brak znalezisk nie jest nazywany czystością
         let t = doc_text(&build(&scan_of(base(false)), None, &opts()));
@@ -1539,6 +1564,14 @@ pub fn priority(p: &ProcessReport, kb: &Kb, min: Severity) -> (&'static str, Vec
     let privileged = p.context.as_ref().map(|c| c.user.as_deref().map(|u| u.contains("SYSTEM") || u.starts_with("root")).unwrap_or(false)
         || c.flags.iter().any(|f| (f.0.starts_with("poziom integralności") && (f.1 == "systemowy" || f.1 == "wysoki")) || (f.0.starts_with("integrity level") && (f.1 == "system" || f.1 == "high")))).unwrap_or(false);
     let remote = p.context.as_ref().map(|c| c.sockets.iter().any(|s| s.remote.is_some())).unwrap_or(false);
+    // Kod z katalogu tymczasowego i biblioteka wymuszona zmienną programu ładującego (LD_PRELOAD, LD_AUDIT):
+    // program z katalogu systemowego sam z siebie nie ładuje kodu z /tmp, więc nie jest to „pojedyncza cecha
+    // o przyczynie łagodnej" (studium przypadku 2026-11-30: taki proces dostawał P3).
+    let tmp_files: Vec<&str> = regs.iter().filter(|r| r.findings.iter().any(|f| f.tag == "X-TMP" && f.weight >= 30)).filter_map(|r| r.region.backing.as_deref()).collect();
+    let forced: Option<(&str, &str)> = p.context.as_ref().and_then(|c| c.flags.iter()
+        .find(|f| ["LD_PRELOAD", "LD_AUDIT"].iter().any(|v| f.0.split(' ').next_back() == Some(v)))
+        .map(|f| (f.0.split(' ').next_back().unwrap_or(""), f.1.as_str())));
+    let forced_tmp = forced.filter(|(_, val)| val.split([' ', ':']).any(|path| tmp_files.contains(&path)));
     let mut why: Vec<String> = Vec::new();
     let pid = pid_s(p);
 
@@ -1558,6 +1591,15 @@ pub fn priority(p: &ProcessReport, kb: &Kb, min: Severity) -> (&'static str, Vec
             Some(Some(rt)) => why.push(trf!("Regiony o wadze „wysokie\" mają prawdopodobne łagodne wyjaśnienie: w procesie działa środowisko {rt}, które tworzy takie regiony. Wymaga potwierdzenia, bo wstrzyknięty kod mógłby się wśród nich ukryć.", "Regions of severity \"high\" have a probable benign explanation: the {rt} runtime, which creates such regions, is running in the process. Confirmation is required, because injected code could hide among them.")),
             _ => why.push(tr!("Regiony o wadze „wysokie\"; wynik nie zawiera mapy pamięci, więc nie wiadomo, czy w procesie działa środowisko kompilujące kod w locie.", "Regions of severity \"high\"; the result contains no memory map, so it is not known whether a JIT runtime is running in the process.").into()),
         }
+        "P2"
+    } else if let Some((var, val)) = forced_tmp {
+        why.push(trf!("Zmienna {var} wymusza w tym programie bibliotekę z katalogu tymczasowego ({}), a jej kod jest zmapowany jako wykonywalny. Programy systemowe nie ładują kodu z takich katalogów.", "The variable {var} forces a library from a temporary directory ({}) into this program, and its code is mapped as executable. System programs do not load code from such directories.", clean(val)));
+        "P1"
+    } else if !tmp_files.is_empty() && !outside {
+        why.push(trf!("Program z katalogu systemowego wykonuje kod z katalogu, do którego może pisać każdy użytkownik ({}).", "A program from a system directory executes code from a directory that any user can write to ({}).", clean(tmp_files[0])));
+        "P2"
+    } else if let Some((var, val)) = forced {
+        why.push(trf!("Zmienna {var} wymusza załadowanie dodatkowej biblioteki ({}); bywa to legalne (np. inny alokator pamięci), ale jest też sposobem podmiany funkcji programu.", "The variable {var} forces an additional library to be loaded ({}); this can be legitimate (for example a different memory allocator), but it is also a way to replace functions of the program.", clean(val)));
         "P2"
     } else if outside {
         why.push(tr!("Znaleziska o wadze „podejrzane\" w programie uruchomionym spoza katalogów systemowych.", "Findings of severity \"suspicious\" in a program started from outside system directories.").into());

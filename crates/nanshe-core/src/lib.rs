@@ -27,6 +27,29 @@ pub enum Error {
 }
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Zapis pliku z danymi z badanego hosta (wynik skanu, raport, mapa pamięci, odpowiedzi modelu): mogą w nim
+/// być hasła i klucze z pamięci procesów, więc na systemach uniksowych plik jest czytelny tylko dla
+/// właściciela (0600), także gdy istniał wcześniej z szerszymi prawami. Na Windows prawa wynikają
+/// z katalogu docelowego.
+pub fn write_private(path: &std::path::Path, data: impl AsRef<[u8]>) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    { use std::os::unix::fs::OpenOptionsExt; o.mode(0o600); }
+    let mut f = o.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+        // urządzenia i potoki (np. /dev/stdout, /dev/null) zostają z własnymi prawami
+        let t = f.metadata()?.file_type();
+        if !(t.is_char_device() || t.is_block_device() || t.is_fifo() || t.is_socket()) {
+            f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    f.write_all(data.as_ref())
+}
+
 /// Język tekstów dla człowieka (raport, opisy w wyniku skanu, komunikaty). Identyfikatory, tagi
 /// i nazwy pól wyniku są niezależne od języka.
 pub mod lang {
@@ -208,6 +231,13 @@ pub struct StackStats {
     pub waiting: u32,
     /// Stosy odwinięte do dna; każda ramka wraca do obrazu modułu.
     pub complete: u32,
+    /// Linux: stosy przeszukane w poszukiwaniu adresów powrotu, w których nie było adresu powrotu do kodu bez
+    /// pliku. Stos nie jest tam odwijany ramka po ramce, więc te wątki nie liczą się jako odwinięte do dna.
+    #[serde(skip_serializing_if = "is_zero", default)]
+    pub searched: u32,
+    /// Stosy tego procesu były przeszukiwane, a nie odwijane (Linux).
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub search_only: bool,
     /// Stosy z adresem powrotu poza obrazami modułów (zgłoszone jako znaleziska).
     pub foreign: u32,
     /// Stosy, których odwijanie porzucono, z podziałem na powody (stałe tokeny).
@@ -244,7 +274,8 @@ pub trait MemorySource {
     /// Rejestry wątków odczytane bez wstrzymywania procesu; pusta lista, gdy źródło ich nie udostępnia.
     /// Wartości wątku, który właśnie działa, mogą być niespójne: odbiorca sprawdza je sam.
     fn thread_regs(&self) -> ThreadSet { ThreadSet::default() }
-    /// Rejestry wątków arm64 (macOS) odczytane bez wstrzymywania procesu; pusty zbiór, gdy źródło ich nie
+    /// Rejestry wątków odczytane bez wstrzymywania procesu (macOS arm64: komplet; Linux: tylko adres instrukcji
+    /// i wskaźnik stosu wątków czekających w jądrze, pozostałe pola zerowe); pusty zbiór, gdy źródło ich nie
     /// udostępnia. Wartości wątku, który właśnie działa, mogą być niespójne: odbiorca sprawdza je sam.
     fn thread_frames(&self) -> FrameSet { FrameSet::default() }
     /// Rezerwacje przestrzeni adresowej posortowane po adresie; pusta lista, gdy źródło ich nie zna.
@@ -513,6 +544,25 @@ pub fn unhex(s: &str) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn result_files_are_readable_by_the_owner_only_also_when_they_existed_with_wider_rights() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("nanshe-private-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (new, old) = (dir.join("new.json"), dir.join("old.json"));
+        std::fs::write(&old, b"stara dluzsza tresc").unwrap();
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o644)).unwrap();
+        for f in [&new, &old] {
+            super::write_private(f, b"sekret").unwrap();
+            assert_eq!(std::fs::metadata(f).unwrap().permissions().mode() & 0o777, 0o600, "{}", f.display());
+            assert_eq!(std::fs::read(f).unwrap(), b"sekret");
+        }
+        // urządzenie znakowe nie zmienia praw i nie daje błędu
+        super::write_private(std::path::Path::new("/dev/null"), b"x").unwrap();
+        assert_ne!(std::fs::metadata("/dev/null").unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
     use super::*;
     #[test]
     fn prot_roundtrip() {

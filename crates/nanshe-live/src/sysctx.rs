@@ -143,6 +143,15 @@ pub fn syscall_pc(line: &str) -> Option<u64> {
     u64::from_str_radix(pc, 16).ok().filter(|v| *v != 0)
 }
 
+/// Wskaźnik stosu i adres instrukcji wątku czekającego w wywołaniu systemowym: "numer arg0..arg5 sp pc".
+/// Wątek zablokowany poza wywołaniem ("-1 sp pc"), działający i błędne dane dają None.
+pub fn syscall_sp_pc(line: &str) -> Option<(u64, u64)> {
+    let f: Vec<&str> = line.split_whitespace().collect();
+    if f.len() != 9 || f[0].parse::<u32>().is_err() { return None; }
+    let hex = |s: &str| u64::from_str_radix(s.strip_prefix("0x")?, 16).ok().filter(|v| *v != 0);
+    Some((hex(f[7])?, hex(f[8])?))
+}
+
 /// Z /proc/<pid>/smaps: początek mapowania -> bajty stron anonimowych (pole "Anonymous").
 /// Dla mapowania pliku niezerowa wartość oznacza strony zmienione w pamięci (kopia przy zapisie).
 /// Mapowanie wg smaps: rozmiar stron anonimowych (zapisanych przez proces) oraz skąd w pliku pochodzi.
@@ -392,6 +401,11 @@ mod tests {
         assert_eq!(syscall_pc("73 0x0 0x0 0x0 0x0 0x0 0x0 0xffffd2a0 0xffff9c1a4e2c"), Some(0xffff9c1a4e2c));
         assert_eq!(syscall_pc("-1 0x7ffc1000 0x7f00aabb"), Some(0x7f00aabb));
         for bad in ["running", "", "73 0x0", "73 0x0 0x0 zz", "-1 0x0 0x0"] { assert_eq!(syscall_pc(bad), None, "{bad}"); }
+        // wskaźnik stosu i adres instrukcji tylko dla wątku czekającego w wywołaniu systemowym
+        assert_eq!(syscall_sp_pc("73 0x0 0x0 0x0 0x0 0x0 0x0 0xffffd2a0 0xffff9c1a4e2c"), Some((0xffffd2a0, 0xffff9c1a4e2c)));
+        for bad in ["running", "", "-1 0x7ffc1000 0x7f00aabb", "73 0x0 0x0 0x0 0x0 0x0 0x0 0x0 0xffff9c1a4e2c", "73 0x0 0x0 0x0 0x0 0x0 0x0 zz 0x1", "x 0x0 0x0 0x0 0x0 0x0 0x0 0x10 0x20"] {
+            assert_eq!(syscall_sp_pc(bad), None, "{bad}");
+        }
         let smaps = "55d0c3a02000-55d0c3a06000 r-xp 00002000 fd:01 1234 /usr/bin/cat\nSize:                 16 kB\nRss:                  16 kB\nAnonymous:             4 kB\nVmFlags: rd ex mr\n7f1000000000-7f1000010000 r-xp 00000000 fd:01 77 /usr/lib/libc.so.6\nSize:                 64 kB\nAnonymous:             0 kB\nAnonHugePages:         0 kB\n";
 
         // wątek jądra po fladze PF_KTHREAD; nazwa w nawiasach nie ma znaczenia, także gdy sama zawiera nawiasy

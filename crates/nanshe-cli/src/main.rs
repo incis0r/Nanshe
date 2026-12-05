@@ -153,8 +153,8 @@ pub fn write_report(result: &std::path::Path, llm: Option<&std::path::Path>, md:
     let (m, p) = nanshe_report::build_report_lang(&raw, llm_v.as_ref(), min, name, kb, chosen_lang())?;
     let md = md.unwrap_or_else(|| result.with_extension("report.md"));
     let pdf = pdf.unwrap_or_else(|| result.with_extension("report.pdf"));
-    std::fs::write(&md, m)?;
-    std::fs::write(&pdf, p)?;
+    nanshe_core::write_private(&md, m)?;
+    nanshe_core::write_private(&pdf, p)?;
     eprintln!("{}", trf!("raport: {} i {}{}", "report: {} and {}{}", md.display(), pdf.display(), if llm.is_some() { tr!(" (z interpretacją LLM)", " (with LLM interpretation)") } else { tr!(" (bez interpretacji LLM)", " (without LLM interpretation)") }));
     Ok(())
 }
@@ -312,7 +312,7 @@ fn finish(result: &ScanResult, json: &Option<PathBuf>, min: Severity, partial: b
     };
     match json {
         Some(p) if p.as_os_str() == "-" => println!("{}", nanshe_report::to_json(result)),
-        Some(p) => { std::fs::write(p, nanshe_report::to_json(result))?; eprint!("{}", text(true)); }
+        Some(p) => { nanshe_core::write_private(p, nanshe_report::to_json(result))?; eprint!("{}", text(true)); }
         None => print!("{}", text(false)),
     }
     Ok(if result.max_severity() >= min { ExitCode::from(1) } else if partial { ExitCode::from(3) } else { ExitCode::SUCCESS })
@@ -345,15 +345,19 @@ fn memory_map(pid: Option<u32>, input: Option<PathBuf>, output: PathBuf, json: O
             }
         }
     }
-    std::fs::write(&output, nanshe_report::memory::render(&inventory))?;
+    nanshe_core::write_private(&output, nanshe_report::memory::render(&inventory))?;
     if let Some(path) = json {
-        std::fs::write(path, serde_json::to_vec_pretty(&inventory).map_err(|e| Error::Invalid(e.to_string()))?)?;
+        nanshe_core::write_private(&path, serde_json::to_vec_pretty(&inventory).map_err(|e| Error::Invalid(e.to_string()))?)?;
     }
     let partial = inventory.processes.iter().any(|p| p.error.is_some() || !p.notes.is_empty());
     eprintln!("{}", trf!("mapa: {} | procesów: {} | niedostępnych: {} | {}", "map: {} | processes: {} | inaccessible: {} | {}", output.display(), inventory.processes.len(),
         inventory.processes.iter().filter(|p| p.error.is_some()).count(),
         if partial { tr!("sprawdź ograniczenia w raporcie", "see the limitations in the report") } else { tr!("metadane zebrane", "metadata collected") }));
-    if !no_open {
+    // Przeglądarka uruchomiona z konta root to niepotrzebne ryzyko (i na Linuksie zwykle nie startuje):
+    // przy skanie z sudo mapa jest tylko zapisywana, a ścieżka wypisana.
+    if !no_open && nanshe_live::running_as_root() {
+        eprintln!("{}", trf!("program działa jako root, przeglądarka nie jest uruchamiana; otwórz zapisany plik HTML ze zwykłego konta: {}", "running as root, the browser is not started; open the saved HTML file from an ordinary account: {}", std::fs::canonicalize(&output)?.display()));
+    } else if !no_open {
         let path = std::fs::canonicalize(&output)?;
         #[cfg(target_os = "macos")]
         let status = std::process::Command::new("open").arg(&path).status();
@@ -393,8 +397,8 @@ fn main() -> ExitCode {
             let (m, p) = nanshe_report::build_diff(&std::fs::read(&old)?, &std::fs::read(&new)?, min.into(), name(&old), name(&new), chosen_lang())?;
             let md = md.unwrap_or_else(|| new.with_extension("diff.md"));
             let pdf = pdf.unwrap_or_else(|| new.with_extension("diff.pdf"));
-            std::fs::write(&md, m)?;
-            std::fs::write(&pdf, p)?;
+            nanshe_core::write_private(&md, m)?;
+            nanshe_core::write_private(&pdf, p)?;
             eprintln!("{}", trf!("raport różnicowy: {} i {}", "differential report: {} and {}", md.display(), pdf.display()));
             Ok(ExitCode::SUCCESS)
         })(),

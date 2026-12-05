@@ -226,8 +226,8 @@ pub fn run(a: ExplainArgs) -> Result<ExitCode> {
     }
     let o = nanshe_llm::explain(&scan, &sha, b.as_ref(), &mi, &opts, &crate::now_rfc3339());
     let out = a.out.clone().unwrap_or_else(|| a.result.with_extension("llm.json"));
-    std::fs::write(&out, serde_json::to_string_pretty(&o.result).expect("json"))?;
-    if let Some(p) = &a.llm_audit { std::fs::write(p, serde_json::to_string_pretty(&o.audit).expect("json"))?; }
+    nanshe_core::write_private(&out, serde_json::to_string_pretty(&o.result).expect("json"))?;
+    if let Some(p) = &a.llm_audit { nanshe_core::write_private(p, serde_json::to_string_pretty(&o.audit).expect("json"))?; }
 
     println!("== {} ==", nanshe_llm::NOTICE);
     let h = &o.result["header"];

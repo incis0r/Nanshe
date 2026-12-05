@@ -281,7 +281,7 @@ The text has two layers. The description of each tag is understandable without a
 | Priority | When |
 |---|---|
 | P1 | a tag that a just-in-time (JIT) runtime does not explain (`THR-PRIV`, `HDR`, `MEMFD`, `GUARD-X`, `IMG-MOD` in a security module), or "high" severity in a process without such a runtime recognised |
-| P2 | "high" severity with a recognised runtime or without a memory map; "suspicious" severity in a program from outside the system directories |
+| P2 | "high" severity with a recognised runtime or without a memory map; "suspicious" severity in a program from outside the system directories; code from a world-writable directory (`X-TMP`) in a program from a system directory; a library forced by `LD_PRELOAD` or `LD_AUDIT` (P1 when the variable names a file from a world-writable directory that is mapped as executable) |
 | P3 | the rest |
 
 After 0.1.0: a finding whose weight a detector has reduced below 30 (see "Reduced weights" in [linux.md](linux.md)) does not count towards P1, and processes of the same program with the same set of tags, priority and severity share one overview row ("+N" next to the PID) and one chapter ("and N similar").

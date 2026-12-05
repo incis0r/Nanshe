@@ -7,7 +7,8 @@ set -u
 cd "$(dirname "$0")/.."
 OUT="${1:-${TMPDIR:-/tmp}/nanshe-e2e-macos}"
 mkdir -p "$OUT"
-cargo build -q -p nanshe-cli -p nanshe-samples || exit 1
+# NANSHE_E2E_NO_BUILD=1: użyj już zbudowanych plików (przebieg jako root nie powinien budować w katalogu użytkownika)
+[ -n "${NANSHE_E2E_NO_BUILD:-}" ] || cargo build -q -p nanshe-cli -p nanshe-samples || exit 1
 BIN="${CARGO_TARGET_DIR:-target}/debug"
 N="$OUT/nanshe"; S="$BIN/nanshe-sample"
 cp "$BIN/nanshe" "$N" && codesign -f -s - --entitlements packaging/macos/debugger.entitlements "$N" 2>/dev/null || { echo "podpis z uprawnieniem debugera nie powiódł się"; exit 1; }

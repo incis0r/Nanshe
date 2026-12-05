@@ -103,6 +103,27 @@ mod linux {
             v.sort_by_key(|t| t.tid);
             v
         }
+        /// Wskaźnik stosu i adres instrukcji wątków czekających w wywołaniu jądra (bez wstrzymywania procesu).
+        /// Wątek działający albo zablokowany poza wywołaniem dostaje zera; wątek, którego pliku nie dało się
+        /// odczytać, jest liczony jako nieodczytany.
+        fn thread_frames(&self) -> nanshe_core::FrameSet {
+            let Ok(dir) = fs::read_dir(format!("/proc/{}/task", self.pid)) else { return Default::default() };
+            let mut set = nanshe_core::FrameSet::default();
+            for e in dir.flatten() {
+                let Some(tid) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else { continue };
+                match fs::read_to_string(e.path().join("syscall")) {
+                    Ok(line) => {
+                        let (sp, pc) = crate::sysctx::syscall_sp_pc(&line).unwrap_or((0, 0));
+                        set.regs.push(nanshe_core::FrameRegs { tid, pc, lr: 0, fp: 0, sp });
+                    }
+                    // wątek, który właśnie się skończył, nie jest brakiem dostępu
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound || err.raw_os_error() == Some(3) => {}
+                    Err(_) => set.unread += 1,
+                }
+            }
+            set.regs.sort_by_key(|t| t.tid);
+            set
+        }
         /// Kod z pliku, w którym proces ma strony anonimowe (zapisane): treść pamięci jest porównywana
         /// z plikiem. Plik jest otwierany przez /proc/<pid>/map_files (dokładnie ten zmapowany, także
         /// usunięty), a gdy to niedostępne, po ścieżce, o ile urządzenie i i-węzeł zgadzają się z mapą.
@@ -172,6 +193,19 @@ pub fn open_process(pid: u32) -> Result<Box<dyn MemorySource>> {
 }
 #[cfg(windows)]
 pub fn list_processes() -> Result<Vec<ProcEntry>> { windows::list() }
+
+/// Czy program działa z uprawnieniami administratora systemu uniksowego (efektywny uid 0).
+#[allow(unsafe_code)]
+pub fn running_as_root() -> bool {
+    #[cfg(unix)]
+    {
+        extern "C" { fn geteuid() -> u32; }
+        // SAFETY: geteuid nie ma argumentów ani warunków wstępnych
+        unsafe { geteuid() == 0 }
+    }
+    #[cfg(not(unix))]
+    { false }
+}
 
 /// Czy własne wyjście (stdout albo stderr) przyjmie sekwencje ANSI. Na Windows włącza ich obsługę
 /// w konsoli; na pozostałych systemach terminal obsługuje je sam.

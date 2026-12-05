@@ -4,6 +4,7 @@
 pub mod detectors;
 pub mod entropy;
 pub mod fpwalk;
+pub mod stackscan;
 pub mod unwind;
 
 use nanshe_core::*;
@@ -196,6 +197,7 @@ fn proc_traits(cfg: &Config, info: &SourceInfo, regions: &[Region]) -> ProcTrait
 fn stack_returns(src: &dyn MemorySource, info: &SourceInfo, regions: &[Region], allocs: &[Allocation]) -> (Vec<ThreadInfo>, Option<StackStats>) {
     use unwind::Outcome;
     if info.os == "macos" && info.arch == "aarch64" { return frame_returns(src, regions); }
+    if info.os == "linux" && info.source_type == "live" { return searched_returns(src, info, regions); }
     if info.os != "windows" || info.arch != "x86_64" { return (Vec::new(), None); }
     let set = src.thread_regs();
     if set.regs.is_empty() && set.unread == 0 { return (Vec::new(), None); }
@@ -262,6 +264,38 @@ fn frame_returns(src: &dyn MemorySource, regions: &[Region]) -> (Vec<ThreadInfo>
             match addr { Some(addr) => { st.foreign += 1; found.push(ThreadInfo { tid: t.tid, addr }); } None => st.complete += 1 }
         }
     }
+    (found, Some(st))
+}
+/// Linux: stos wątku czekającego w jądrze jest przeszukiwany w poszukiwaniu adresów powrotu do kodu bez pliku
+/// (`stackscan`). Liczą się wątki, których adres instrukcji i wskaźnik stosu są takie same przed i po.
+fn searched_returns(src: &dyn MemorySource, info: &SourceInfo, regions: &[Region]) -> (Vec<ThreadInfo>, Option<StackStats>) {
+    use stackscan::Scan;
+    let set = src.thread_frames();
+    if set.regs.is_empty() && set.unread == 0 { return (Vec::new(), None); }
+    let first = set.regs;
+    let mem = |a: u64, b: &mut [u8]| src.read_exact_at(a, b);
+    let mut st = StackStats { threads: first.len() as u32, unread: set.unread, search_only: true, ..Default::default() };
+    let drop = |st: &mut StackStats, why: &str, n: u32| { if n > 0 { st.abandoned += n; *st.reasons.entry(why.to_string()).or_insert(0) += n; } };
+    drop(&mut st, "thread-limit", first.len().saturating_sub(MAX_UNWIND_THREADS) as u32);
+    let mut done: Vec<(&FrameRegs, Option<u64>)> = Vec::new();
+    for t in first.iter().take(MAX_UNWIND_THREADS) {
+        match stackscan::scan(&mem, regions, &info.arch, t.sp) {
+            Scan::NotWaiting => continue,
+            Scan::Clean => done.push((t, None)),
+            Scan::Foreign { addr } => done.push((t, Some(addr))),
+            Scan::Abandoned(why) => drop(&mut st, why, 1),
+        }
+        st.waiting += 1;
+    }
+    let mut found = Vec::new();
+    if done.iter().any(|d| d.1.is_some()) {
+        let again = src.thread_frames().regs;
+        for (t, addr) in done {
+            let Some(addr) = addr else { st.searched += 1; continue };
+            if !again.iter().any(|n| n.tid == t.tid && n.pc == t.pc && n.sp == t.sp) { drop(&mut st, "moved", 1); continue; }
+            st.foreign += 1; found.push(ThreadInfo { tid: t.tid, addr });
+        }
+    } else { st.searched = done.len() as u32; }
     (found, Some(st))
 }
 /// Najwięcej wątków jednego procesu, których stosy są odwijane.
@@ -788,15 +822,62 @@ mod tests {
         assert_eq!(stats(&MacStack { ret: MacStack::STACK + 0x2000, ..MacStack::new("r-x") }), (1, 0, 1, 0, 0, 1, why("own-stack")));
         assert_eq!(stats(&MacStack { ret: 0x10, ..MacStack::new("r-x") }), (1, 0, 1, 0, 0, 1, why("outside-map")));
         assert_eq!(stats(&MacStack { unread: 3, ..MacStack::new("r-x") }).1, 3);
-        // tylko macOS arm64: te same dane w procesie Linuksa nie są oceniane
+        // łańcuch ramek tylko na macOS arm64: te same dane w procesie innego systemu nie są oceniane
         struct Lin(MacStack);
         impl MemorySource for Lin {
-            fn info(&self) -> SourceInfo { SourceInfo { os: "linux".into(), ..self.0.info() } }
+            fn info(&self) -> SourceInfo { SourceInfo { os: "freebsd".into(), ..self.0.info() } }
             fn regions(&self) -> Result<Vec<Region>> { self.0.regions() }
             fn read_at(&self, a: u64, b: &mut [u8]) -> Result<usize> { self.0.read_at(a, b) }
             fn thread_frames(&self) -> nanshe_core::FrameSet { self.0.thread_frames() }
         }
         assert_eq!(scan_source(&Lin(MacStack::new("r-x")), &cfg).stacks, None);
+    }
+
+    /// Linux: stos wątku czekającego w jądrze jest przeszukiwany; adres powrotu do kodu bez pliku za instrukcją
+    /// wywołania daje THR-PRIV, a pokrycie mówi o stosach przeszukanych, nie odwiniętych.
+    #[test]
+    fn linux_stack_holding_a_return_address_into_code_without_a_file_is_reported() {
+        const CODE: u64 = 0x7f00_0000_0000; const LIB: u64 = 0x7f10_0000_0000; const STACK: u64 = 0x7ffc_0000_0000;
+        struct Lin { call: bool, jit: bool, moved: bool, waiting: bool, n: std::cell::Cell<u32> }
+        impl Lin { fn new() -> Self { Lin { call: true, jit: false, moved: false, waiting: true, n: std::cell::Cell::new(0) } } }
+        impl MemorySource for Lin {
+            fn info(&self) -> SourceInfo { SourceInfo { os: "linux".into(), arch: "x86_64".into(), pid: Some(9), name: Some("p".into()), source_type: "live".into(), exe: None, exe_deleted: false, exe_verified: false } }
+            fn regions(&self) -> Result<Vec<Region>> {
+                Ok(vec![reg(CODE, 0x1000, "r-x", RegionKind::Private, None), reg(LIB, 0x1000, "r-x", RegionKind::Mapped, Some("/usr/lib/libc.so.6")), reg(STACK, 0x2000, "rw-", RegionKind::Private, None)])
+            }
+            fn read_at(&self, a: u64, b: &mut [u8]) -> Result<usize> {
+                b.fill(0x90);
+                for (i, x) in b.iter_mut().enumerate() {
+                    let at = a + i as u64;
+                    // call rax tuż przed CODE+0x100; na stosie pod STACK+0x1040 adres powrotu CODE+0x100
+                    if self.call && at == CODE + 0xfe { *x = 0xff } else if self.call && at == CODE + 0xff { *x = 0xd0 }
+                    else if (STACK + 0x1040..STACK + 0x1048).contains(&at) { *x = (CODE + 0x100).to_le_bytes()[(at - STACK - 0x1040) as usize] }
+                    else if at >= STACK { *x = 0 }
+                }
+                Ok(b.len())
+            }
+            fn thread_frames(&self) -> nanshe_core::FrameSet {
+                let n = self.n.get(); self.n.set(n + 1);
+                let sp = if !self.waiting { 0 } else { STACK + 0x1000 + if self.moved && n > 0 { 0x10 } else { 0 } };
+                nanshe_core::FrameSet { regs: vec![nanshe_core::FrameRegs { tid: 44, pc: LIB + 0x10, lr: 0, fp: 0, sp }], unread: 0 }
+            }
+            fn jit_evidence(&self) -> Option<String> { self.jit.then(|| "jit:test".to_string()) }
+        }
+        let cfg = Config::default();
+        let run = |s: &Lin| { let r = scan_source(s, &cfg); let st = r.stacks.clone().unwrap(); (r.regions.into_iter().flat_map(|r| r.findings).filter(|f| f.tag == "THR-PRIV").collect::<Vec<_>>(), st) };
+        let (f, st) = run(&Lin::new());
+        assert!(f.len() == 1 && f[0].addr == CODE + 0x100 && f[0].weight == 40 && f[0].reason.contains("wątek 44") && f[0].reason.contains("adres powrotu"), "{f:?}");
+        assert_eq!((st.threads, st.waiting, st.searched, st.foreign, st.complete, st.abandoned, st.search_only), (1, 1, 0, 1, 0, 0, true));
+        // bez instrukcji wywołania przed adresem: stos przeszukany, nic do zgłoszenia
+        let (f, st) = run(&Lin { call: false, ..Lin::new() });
+        assert!(f.is_empty() && (st.searched, st.foreign) == (1, 0), "{st:?}");
+        // środowisko z dozwolonym JIT: powrót do kodu bez pliku jest zwykły
+        assert!(run(&Lin { jit: true, ..Lin::new() }).0.is_empty());
+        // wątek ruszył w czasie przeszukiwania; wątek, który nie czeka w jądrze
+        let (f, st) = run(&Lin { moved: true, ..Lin::new() });
+        assert!(f.is_empty() && st.reasons.get("moved") == Some(&1), "{st:?}");
+        let (f, st) = run(&Lin { waiting: false, ..Lin::new() });
+        assert!(f.is_empty() && (st.threads, st.waiting) == (1, 0), "{st:?}");
     }
 
     #[test]
@@ -1000,6 +1081,21 @@ mod tests {
         // ten sam układ bez zwykłego pliku: pełna waga już od jednej strony
         let mut del = file(3); del.regs[0].0.backing_deleted = true;
         assert!(scan_source(&del, &cfg).regions[0].findings.iter().any(|f| f.tag == "ENT-X" && f.weight == 30));
+        // biblioteka z katalogu pakietów w procesie o potwierdzonym pliku programu: tablice stałych, niska waga
+        let lib = |exe: &'static str, verified: bool, path: &'static str, prot: &'static str| {
+            let mut f = file(20); f.exe = Some(exe); f.exe_verified = verified;
+            f.regs[0].0 = reg(0x10000, 40 * 4096, prot, RegionKind::Mapped, Some(path));
+            let r = scan_source(&f, &cfg);
+            r.regions[0].findings.iter().find(|f| f.tag == "ENT-X").map(|f| f.weight)
+        };
+        assert_eq!(lib("/usr/lib/postgresql/15/bin/postgres", true, "/usr/lib/libhogweed.so.6", "r-x"), Some(10));
+        // pełna waga zostaje: plik programu niepotwierdzony, sam plik programu, plik spoza katalogów pakietów,
+        // ścieżka wychodząca z katalogu, region zapisywalny
+        assert_eq!(lib("/usr/lib/postgresql/15/bin/postgres", false, "/usr/lib/libhogweed.so.6", "r-x"), Some(30));
+        assert_eq!(lib("/usr/bin/packed", true, "/usr/bin/packed", "r-x"), Some(30));
+        assert_eq!(lib("/usr/bin/p", true, "/home/jan/lib.so", "r-x"), Some(30));
+        assert_eq!(lib("/usr/bin/p", true, "/usr/lib/../../tmp/lib.so", "r-x"), Some(30));
+        assert_eq!(lib("/usr/bin/p", true, "/usr/lib/libhogweed.so.6", "rwx"), Some(30));
     }
 
     #[test]
@@ -1136,6 +1232,10 @@ mod tests {
         assert_eq!(classes(&[0x64, 0x8b, 0x15, 0x30, 0, 0, 0]), [ShcClass::Peb]);                             // mov edx, fs:[0x30]
         assert_eq!(classes(&[0xac, 0x3c, 0x61, 0x7c, 0x02, 0x2c, 0x20, 0x41, 0xc1, 0xc9, 0x0d, 0x41, 0x01, 0xc1]), [ShcClass::ApiHash]); // pętla block_api
         assert_eq!(classes(&[0x4c, 0x8b, 0xd1, 0xb8, 0x18, 0, 0, 0, 0x0f, 0x05, 0xc3]), [ShcClass::SyscallStub]);
+        // pośrednie wywołanie jądra: numer, potem skok przez rejestr (jmp r11), przez rax albo przez pamięć
+        assert_eq!(classes(&[0x4c, 0x8b, 0xd1, 0xb8, 0x18, 0, 0, 0, 0x41, 0xff, 0xe3]), [ShcClass::IndirectSyscall]);
+        assert_eq!(classes(&[0x4c, 0x8b, 0xd1, 0xb8, 0x50, 0, 0, 0, 0x49, 0xbb, 1, 2, 3, 4, 5, 6, 0, 0, 0xff, 0xe0]), [ShcClass::IndirectSyscall]);
+        assert_eq!(classes(&[0x4c, 0x8b, 0xd1, 0xb8, 0x18, 0, 0, 0, 0xff, 0x25, 0x10, 0, 0, 0]), [ShcClass::IndirectSyscall]);
         assert_eq!(classes(&[0xe8, 0, 0, 0, 0, 0x5b]), [ShcClass::GetPc]);
         assert_eq!(classes(&[0xd9, 0xee, 0xd9, 0x74, 0x24, 0xf4, 0x5b]), [ShcClass::GetPc]);
         assert_eq!(classes(&[0xfc, 0x48, 0x83, 0xe4, 0xf0, 0xe8, 0xc0, 0, 0, 0]), [ShcClass::StagerPrologue]);

@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- Linux: the stack of every thread waiting in the kernel is searched for return addresses into executable memory not backed by a file; an address counts only right after a call instruction and gives `THR-PRIV`. This covers code without a file that sleeps inside a library call. The kernel exposes no frame pointer without stopping the thread, so this is a search and not a frame-by-frame unwind; a return address into non-executable memory is not recognised on Linux. Sample `stack-rx` for Linux and a sixth scenario in the case study.
+- `SHC`: indirect Windows system calls (the call number set as in `ntdll`, then a jump through a register or memory, with no `syscall` instruction in the buffer).
+- Case study (`docs/case-study.md`, `scripts/case-study.sh`): five well-known in-memory techniques reproduced with standard system tools next to 19 ordinary processes, with the result, the analyst's checks, the misses and the false alarms counted; the README shows a fragment of that result and the scan time.
+- Release workflow (`.github/workflows/release.yml`): release files for Linux, Windows and macOS are built on GitHub-hosted runners, every file gets a signed build provenance attestation, and a draft release is created for review. Not yet exercised by a release.
 - Detector `SHC`: code patterns typical of shellcode (finding its own address, direct system calls, known loader-stage prologues, reading the PEB, function-name hashing, copies of the kernel entry outside `ntdll`) in executable memory that does not come from a file on disk. Tuned on 20 Linux hosts, two Windows guests and a macOS workstation; see the detector tables in `docs/linux.md` and `docs/windows.md`.
 - `nanshe vm`: reduced weight for just-in-time runtimes on kernel evidence (runtime library and main program are images on the guest's system volume, in their installation directories).
 - Windows x64: call stacks of threads waiting in the kernel are unwound from the exception tables in the process memory; a stack that returns to memory not backed by a file gives `THR-PRIV` (executable memory: a taken-over thread; non-executable memory: code hidden while sleeping). Threads are not suspended. New samples `stack-rx` and `stack-masked`, fuzz target `unwind`.
@@ -28,6 +32,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- macOS installer: a file counts as listed in `SHA256SUMS` only when its whole path matches exactly; before, the name was used as a pattern, so `READMEXmd` passed for `README.md`.
 - Windows: threads that have already exited (their objects stay on the thread list while someone holds a handle) were counted as threads whose registers could not be read. They have no stack to examine and are no longer counted, so `unread` now shows real gaps in stack coverage.
 - Knowledge base: the `pe-sieve` step for `SHC` named an option that does not exist (`/dump_mode`); the step now uses `/shellc 1` alone and describes the summary lines and the output directory as the tool prints them. The `objdump` step uses Intel syntax so that the output matches the description.
 - Report: a JIT runtime recognised only in another process of the same program file no longer lowers the priority of a process that has an `SHC` finding of weight 30 or more; such a process gets P1.
@@ -38,6 +43,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- Result files (scan result, reports, memory map, language model output and cache) are written readable by the owner only (mode 0600) on Linux and macOS, also when the file existed with wider rights. Before, they followed the umask, so a scan run with `sudo` left memory fragments of all processes readable by every local user.
+- `nanshe map` (and plain `nanshe`) run as root no longer starts a browser; it prints the path of the saved file.
+- Priority: code from a world-writable directory (`X-TMP`) in a program from a system directory gives P2 instead of P3, and P1 when `LD_PRELOAD` or `LD_AUDIT` names that file; a library forced by these variables gives at least P2.
+- `ENT-X` has weight 10 for a non-writable library from a package directory in a Linux process with a verified program file (constant tables joined with code). The program file itself and all other cases keep the full weight. In the case study this removed 6 of 6 false alarms.
+- CI: the checkout action is pinned to a commit, as in the release workflow.
 - Printed summary of `scan` and `vm`: processes are ordered from the highest severity, regions with the same tags, permissions, score and source share one line, inaccessible processes are collected by cause, tag descriptions are printed once, sizes are given in KiB or MiB. New options: `--regions` (every region on its own line with entropy and descriptions) and `--color auto|always|never` (colours for a dark background, on a terminal only; `NO_COLOR` is honoured). The JSON result is unchanged; scripts that parsed the old text have to be adapted.
 - English output is complete for the printed messages of `map`, `formats`, `explain`, `llm` and `cloud`, and the scan summary no longer prints the Polish abbreviation of "score".
 - Windows: the message for a process that cannot be opened no longer repeats "access denied" after the error kind.
