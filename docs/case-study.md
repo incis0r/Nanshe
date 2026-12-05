@@ -83,7 +83,7 @@ The first run of this study (2026-11-30, five scenarios) gave a worse result, an
 | Scenario 4 (`LD_PRELOAD` from `/tmp`) | priority P3, first step "note it" | priority P1 |
 | Scenario 6 (code asleep in a library call) | not part of the study; the tool had no way to see it on Linux | detected, P1 |
 
-- `ENT-X` now has a low weight for a library from a package directory in a process whose program file is verified; the program file itself and any other location keep the full weight.
+- `ENT-X` now has a low weight for a library from a system library directory in a process whose program file is verified; the program file itself and any other location keep the full weight.
 - Code from a world-writable directory in a system program gives at least P2, and P1 when `LD_PRELOAD` or `LD_AUDIT` names that file.
 - On Linux the stack of every thread waiting in the kernel is searched for return addresses into executable memory without a file (an address counts only right after a call instruction).
 

@@ -83,7 +83,7 @@ Pierwszy przebieg tego studium (2026-11-30, pięć scenariuszy) dał gorszy wyni
 | Scenariusz 4 (`LD_PRELOAD` z `/tmp`) | priorytet P3, pierwszy krok „odnotuj" | priorytet P1 |
 | Scenariusz 6 (kod uśpiony w wywołaniu biblioteki) | nie był częścią studium; narzędzie nie miało jak go zobaczyć na Linuksie | wykryty, P1 |
 
-- `ENT-X` ma teraz niską wagę dla biblioteki z katalogu pakietów w procesie o potwierdzonym pliku programu; sam plik programu i każde inne położenie zachowują pełną wagę.
+- `ENT-X` ma teraz niską wagę dla biblioteki z systemowego katalogu bibliotek w procesie o potwierdzonym pliku programu; sam plik programu i każde inne położenie zachowują pełną wagę.
 - Kod z katalogu zapisywalnego dla wszystkich w programie systemowym daje co najmniej P2, a P1, gdy ten plik wskazuje `LD_PRELOAD` albo `LD_AUDIT`.
 - Na Linuksie stos każdego wątku czekającego w jądrze jest przeszukiwany w poszukiwaniu adresów powrotu do pamięci wykonywalnej bez pliku (adres liczy się tylko tuż za instrukcją wywołania).
 

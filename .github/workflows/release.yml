@@ -87,6 +87,9 @@ jobs:
   publish:
     name: "Checksums, provenance attestation, draft release"
     needs: [linux, windows, macos]
+    # Attestations are signed only for a version tag or for the main branch: a manual run from any other
+    # branch builds the files but does not get a signature that names this repository.
+    if: github.ref_type == 'tag' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write      # create the draft release

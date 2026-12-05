@@ -1094,6 +1094,8 @@ mod tests {
         assert_eq!(lib("/usr/lib/postgresql/15/bin/postgres", false, "/usr/lib/libhogweed.so.6", "r-x"), Some(30));
         assert_eq!(lib("/usr/bin/packed", true, "/usr/bin/packed", "r-x"), Some(30));
         assert_eq!(lib("/usr/bin/p", true, "/home/jan/lib.so", "r-x"), Some(30));
+        // katalogi oprogramowania instalowanego ręcznie nie dają obniżki
+        for path in ["/usr/local/lib/libx.so", "/opt/app/libx.so", "/snap/app/1/libx.so"] { assert_eq!(lib("/usr/bin/p", true, path, "r-x"), Some(30), "{path}"); }
         assert_eq!(lib("/usr/bin/p", true, "/usr/lib/../../tmp/lib.so", "r-x"), Some(30));
         assert_eq!(lib("/usr/bin/p", true, "/usr/lib/libhogweed.so.6", "rwx"), Some(30));
     }
@@ -1297,6 +1299,8 @@ mod tests {
         };
         assert_eq!((shaped("rwx", 4096), shaped("r-x", 1 << 20)), (vec![20], vec![20]));
         assert_eq!(browser("/usr/bin/chromium", &stub_and_peb), [40]);
+        // pośrednie wywołanie jądra nie jest kopią wejścia z ntdll: w przeglądarce zachowuje pełną wagę
+        assert_eq!(browser("/usr/bin/chromium", &[0x4c, 0x8b, 0xd1, 0xb8, 0x18, 0, 0, 0, 0x41, 0xff, 0xe3]), [20]);
         assert_eq!(browser("/usr/bin/sshd", &stub), [20]);
         assert_eq!(browser("/usr/bin/java", &stub), [20], "środowisko JIT, które nie jest przeglądarką");
     }

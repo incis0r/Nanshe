@@ -114,6 +114,9 @@ impl Detector for Memfd {
 
 /// Katalogi, do których instalują pakiety systemu i oprogramowanie dodatkowe (zapis wymaga uprawnień root).
 const PACKAGE_DIRS: [&str; 7] = ["/usr/", "/lib/", "/lib64/", "/opt/", "/bin/", "/sbin/", "/snap/"];
+// Węższa lista dla obniżki ENT-X: tylko katalogi bibliotek zarządzane przez menedżera pakietów. Bez /usr/local,
+// /opt i /snap, bo tam trafia oprogramowanie instalowane ręcznie, także przez napastnika z prawami roota.
+const SYSTEM_LIB_DIRS: [&str; 5] = ["/usr/lib/", "/usr/lib64/", "/usr/libexec/", "/lib/", "/lib64/"];
 
 struct DelExec;
 impl Detector for DelExec {
@@ -266,7 +269,7 @@ impl Detector for EntX {
         // zgłasza osobno IMG-MOD. Obniżka nie dotyczy pliku programu samego procesu (spakowany program to
         // klasyczny przypadek pełnej wagi) ani regionu zapisywalnego.
         let packaged = plain_file && !sparse && !r.is_w() && ctx.info.os == "linux" && ctx.info.exe_verified && !ctx.info.exe_deleted
-            && r.backing.as_deref().is_some_and(|p| PACKAGE_DIRS.iter().any(|d| p.starts_with(d)) && !p.contains("/../") && Some(p) != ctx.info.exe.as_deref());
+            && r.backing.as_deref().is_some_and(|p| SYSTEM_LIB_DIRS.iter().any(|d| p.starts_with(d)) && !p.contains("/../") && Some(p) != ctx.info.exe.as_deref());
         if sparse || packaged { w = 10; }
         let mut f = ctx.finding(self.id(), "ENT-X", r, r.base + (idx * PAGE) as u64, PAGE as u64, w,
             trf!("{lvl} entropia w regionie wykonywalnym: max {max:.2}, stron powyżej progu: {n} z {total}{}", "{lvl} entropy in an executable region: max {max:.2}, pages above threshold: {n} of {total}{}",
@@ -676,7 +679,7 @@ impl Detector for Shc {
         // jako taka przeglądarka sama kopia wejścia do jądra nie jest sygnałem; z inną klasą nadal jest.
         // Dodatkowo region musi wyglądać jak tablica przejść piaskownicy: mały i niezapisywalny (zmierzone: zawsze
         // 4 KiB, r-x). Większy albo zapisywalny region z takim kodem zachowuje pełną wagę także w przeglądarce.
-        let sandbox = hits.len() == 1 && matches!(hits[0].0, ShcClass::SyscallStub | ShcClass::IndirectSyscall) && r.size <= SANDBOX_THUNKS_MAX && !r.is_w()
+        let sandbox = hits.len() == 1 && hits[0].0 == ShcClass::SyscallStub && r.size <= SANDBOX_THUNKS_MAX && !r.is_w()
             && ctx.allow.map(|a| CHROMIUM_TOKENS.contains(&a)).unwrap_or(false);
         if sandbox { weight = 10; }
         let first = hits.iter().map(|h| h.1).min().unwrap_or(0);
