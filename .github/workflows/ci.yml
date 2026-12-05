@@ -19,7 +19,7 @@ jobs:
     name: "Linux (container): unit and end-to-end tests"
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Unit tests
         run: |
           docker run --rm -v "$PWD":/src -v nanshe-target:/target -e CARGO_TARGET_DIR=/target -w /src \
@@ -36,7 +36,7 @@ jobs:
     name: "Windows: build and unit tests"
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Unit tests
         run: cargo test --workspace --features nanshe-cli/llm
       - name: Release build
@@ -46,7 +46,7 @@ jobs:
     name: "macOS: unit tests"
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Unit tests
         run: cargo test --workspace --features nanshe-cli/llm
 
@@ -54,7 +54,7 @@ jobs:
     name: "Fuzzing: short run of every target"
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Toolchain
         run: rustup toolchain install nightly --profile minimal && cargo install cargo-fuzz --locked
       - name: One minute per target

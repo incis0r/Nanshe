@@ -1,0 +1,128 @@
+name: Release
+
+# Builds the release files on GitHub-hosted runners, signs a build provenance attestation for every file
+# (Sigstore, through GitHub artifact attestations) and creates a draft release. A person reviews the draft
+# and publishes it. A manual run (workflow_dispatch) does everything except the release: the files and the
+# attestations can be inspected before the first tag.
+#
+# Verification by a user:  gh attestation verify <file> --repo <owner>/<repository>
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+# Actions are pinned to commits; the comment gives the tag the commit belonged to when it was pinned.
+jobs:
+  linux:
+    name: "Linux: static binaries and the vm build"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Static binaries (x86_64, aarch64)
+        run: |
+          docker run --rm -v "$PWD":/src -v nanshe-target:/target -e CARGO_TARGET_DIR=/target -w /src \
+            docker.io/library/rust:1-slim-bookworm sh scripts/build-linux-static.sh /src/out
+      - name: x86_64 binary with the vm feature
+        run: scripts/build-linux-vm.sh
+      - name: Release names
+        run: |
+          ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          mkdir release
+          cp out/nanshe-x86_64 "release/nanshe-$ver-linux-x86_64"
+          cp out/nanshe-aarch64 "release/nanshe-$ver-linux-aarch64"
+          cp dist/linux/nanshe-vm-x86_64 "release/nanshe-$ver-linux-x86_64-vm"
+          "release/nanshe-$ver-linux-x86_64" --version
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: linux
+          path: release/*
+          if-no-files-found: error
+
+  windows:
+    name: "Windows: zip package and MSI"
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Zip package
+        run: powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1 -Out out
+      - name: WiX Toolset 3.14.1 (build tool only; the MSI script checks the archive hash)
+        run: |
+          New-Item -ItemType Directory -Force wix | Out-Null
+          Invoke-WebRequest -Uri https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip -OutFile wix\wix314-binaries.zip
+          Expand-Archive wix\wix314-binaries.zip -DestinationPath wix\bin
+      - name: MSI
+        run: powershell -ExecutionPolicy Bypass -File scripts\package-msi.ps1 -Bin target\release -Wix wix\bin -Out out
+      - name: Release files
+        run: |
+          New-Item -ItemType Directory -Force release | Out-Null
+          Copy-Item out\nanshe-*-windows-x64.zip, out\nanshe-*-windows-x64.msi release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows
+          path: release/*
+          if-no-files-found: error
+
+  macos:
+    name: "macOS (Apple Silicon): package"
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Package
+        run: |
+          scripts/package-macos.sh out
+          mkdir release && cp out/nanshe-*-macos-*.tar.gz release/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: macos
+          path: release/*
+          if-no-files-found: error
+
+  publish:
+    name: "Checksums, provenance attestation, draft release"
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write      # create the draft release
+      id-token: write      # identity of this workflow run for the signature
+      attestations: write  # store the attestation
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          path: release
+          merge-multiple: true
+      - name: The tag must match the version in Cargo.toml
+        if: github.ref_type == 'tag'
+        run: |
+          ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [ "$GITHUB_REF_NAME" = "v$ver" ] || { echo "::error::tag $GITHUB_REF_NAME does not match version $ver"; exit 1; }
+      - name: Checksums
+        run: |
+          cd release
+          ls -l
+          sha256sum nanshe-* > SHA256SUMS
+          cat SHA256SUMS
+      - name: Build provenance attestation for every release file
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-path: release/*
+      - name: Draft release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" release/* --draft --verify-tag --title "Nanshe ${GITHUB_REF_NAME#v}" \
+            --notes "Changes: see CHANGELOG.md. Every file has a build provenance attestation; verify with: gh attestation verify <file> --repo $GITHUB_REPOSITORY"
+      - name: Trial run, files kept as a workflow artifact
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-trial
+          path: release/*

@@ -8,6 +8,7 @@ Polish versions of these documents are in [pl/](pl/).
 |---|---|
 | [documentation-0.1.0.md](documentation-0.1.0.md) | understand what version 0.1.0 does, how it is built, what was tested and what it cannot do |
 | [examples/](examples/) | see what a report looks like before running anything |
+| [case-study.md](case-study.md) | see one repeatable run counted end to end: planted techniques, the result, the analyst's checks, misses and false alarms |
 
 ## By operating system
 

@@ -8,6 +8,44 @@ It is a triage tool, not a verdict engine: every finding is a hypothesis to veri
 
 Polish version of this file: [README.pl.md](README.pl.md).
 
+## What a result looks like
+
+A scan of 25 processes of a small Linux server with six planted in-memory techniques took **3.8 s**. The printout starts like this:
+
+```text
+nanshe 0.2.0 | host 7acaf18e872f | linux/aarch64 | 25 processes | 206 findings in 25 processes
+
+HIGH (2)
+[9626] python3  52 regions, 22 MiB
+    X-PRIV,THR-PRIV,SHC    1 x 4 KiB             r-x  score  70  <anon> (reduced: jit:python)
+[9639] metrics-agent  16 regions, 1.9 MiB
+    X-PRIV,THR-PRIV        1 x 4 KiB             r-x  score  70  <anon>
+
+SUSPICIOUS (3)
+[9620] 3  19 regions, 2.5 MiB
+    MEMFD                  1 x 32 KiB            r-x  score  40  memfd:kworker
+...
+TAGS
+    MEMFD                  1 x 32 KiB            r-x  score  40  memfd:kworker
+    X-TMP                  1 x 4 KiB             r-x  score  30  /tmp/libnss_cache.so
+    MEMFD     executable mapping memfd:kworker
+    X-TMP     executable mapping of a file from a world-writable directory (/tmp/libnss_cache.so)
+```
+
+The report built from that scan opens with the processes to check first:
+
+| Priority | Process | Why |
+|---|---|---|
+| P1 | 9626 python3 | A characteristic is present that a just-in-time (JIT) runtime does not explain: THR-PRIV (thread running from memory not backed by a file). |
+| P1 | 9639 metrics-agent | A characteristic is present that a just-in-time (JIT) runtime does not explain: THR-PRIV (thread running from memory not backed by a file). |
+| P1 | 9620 3 | A characteristic is present that a just-in-time (JIT) runtime does not explain: MEMFD (code from a file that exists only in memory). |
+| P1 | 9631 sleep | The variable LD\_PRELOAD forces a library from a temporary directory (/tmp/libnss\_cache.so) into this program, and its code is mapped as executable. System programs do not load code from such directories. |
+| P2 | 9622 .cache-update | Findings of severity "suspicious" in a program started from outside system directories. |
+
+This comes from the [case study](docs/case-study.md), which anyone can repeat with one script: the 5 planted techniques that execute code were detected, the variant that hides its code while asleep was missed, and none of the 19 ordinary processes was flagged. The first run of the study gave 6 false alarms and ranked one technique last; the study describes what was changed. The full report from this run: [Markdown](docs/examples/case-study/report.md), [PDF](docs/examples/case-study/report.pdf).
+
+Other measured scan times: all 694 processes of a macOS workstation as root in 31 s (19 of them readable; the rest are protected by the system).
+
 ## What it does
 
 - **Detects** memory regions that are unusual for ordinary software: writable and executable memory, executable memory not backed by a file, high-entropy code, program images loaded without the OS loader, threads running from unbacked memory, library code that differs from the file on disk, and more (11 detectors).
@@ -35,9 +73,22 @@ sudo nanshe vm dc01 --all --symbols ./symbols --json dc01.json   # Windows guest
 
 Exit codes of `scan`: 0 no findings at or above the threshold, 1 findings, 2 error, 3 partial result without findings.
 
-The result file and the report contain unfiltered data from the examined host (command lines, paths, network addresses, bytes from memory). Treat them as evidence. `--no-bytes` omits byte previews and strings.
+The result file and the report contain unfiltered data from the examined host (command lines, paths, network addresses, bytes from memory). Treat them as evidence. On Linux and macOS Nanshe writes them readable by the owner only (mode 0600), so after `sudo nanshe ...` they belong to root; on Windows the rights come from the target directory. `nanshe map` run as root does not start a browser, it prints the path of the saved file. `--no-bytes` omits byte previews and strings.
 
 Example reports from a synthetic test sample: [docs/examples/](docs/examples/) (English: [docs/examples/en/](docs/examples/en/)).
+
+## Verifying a download
+
+Release files are built by the workflow [.github/workflows/release.yml](.github/workflows/release.yml) on GitHub-hosted runners. For every file the workflow signs a build provenance attestation (Sigstore, through GitHub artifact attestations) that binds the file's SHA-256 to the repository, the commit and the workflow run that built it. To check a downloaded file:
+
+```sh
+gh attestation verify nanshe-<version>-linux-x86_64 --repo incis0r/Nanshe
+sha256sum -c SHA256SUMS --ignore-missing
+```
+
+The first command fails for a file that was changed or was not built by this repository's workflow. The Windows and macOS packages are built with the language model layer (`llm` feature); the static Linux binaries are built without it and contain no network code, so they can be copied to an examined host without adding a network client there. Build with `--features llm` to get the layer on Linux.
+
+Release 0.2.0 predates the workflow: it has `SHA256SUMS` only. The workflow has not produced a release yet, so the attestation path is so far checked only by review of the workflow file.
 
 ## Language model layer (optional)
 
@@ -90,7 +141,7 @@ Polish versions are in [docs/pl/](docs/pl/).
 - A scan is the state of memory at one moment; anything that happened before it is not visible.
 - All test samples are synthetic. Findings on real systems were measured only on a single Windows host, in full scans of 20 Linux hosts of one lab and on one Windows guest read from the hypervisor; none of these findings was verified manually one by one.
 - macOS has live scanning on Apple Silicon (access is limited to what macOS allows; core dumps are not read yet and the package is not notarised, see [docs/macos.md](docs/macos.md)); FreeBSD is not supported yet. Physical memory dumps are not analysed yet (dumps of single processes are).
-- Binaries and installers are not digitally signed.
+- Release 0.2.0 was built by hand and has checksums only. Releases built by the release workflow carry a signed build provenance attestation (see "Verifying a download"). The program files themselves have no vendor code signature (Authenticode, Apple notarisation).
 
 ## Contributing and security
 

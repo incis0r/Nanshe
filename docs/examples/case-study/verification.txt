@@ -1,0 +1,65 @@
+=== PID 9620 (3)
+$ ls -l /proc/9620/exe
+lrwxrwxrwx. 1 root root 0 Dec  5 17:36 /proc/9620/exe -> /memfd:kworker (deleted)
+$ tr '\0' ' ' < /proc/9620/cmdline
+[kworker/0:1] 900
+$ grep -E ' r.x. | rwx. ' /proc/9620/maps | grep -vE ' /usr/| /lib/|\[vdso\]|\[sigpage\]'
+aaaac7950000-aaaac7958000 r-xp 00000000 00:01 1289                       /memfd:kworker (deleted)
+$ tr '\0' '\n' < /proc/9620/environ | grep -E '^LD_' 
+(no output)
+$ grep -E '^(TracerPid|PPid)' /proc/9620/status
+PPid:	1
+TracerPid:	0
+
+=== PID 9622 (.cache-update)
+$ ls -l /proc/9622/exe
+lrwxrwxrwx. 1 root root 0 Dec  5 17:36 /proc/9622/exe -> /var/tmp/.cache-update (deleted)
+$ tr '\0' ' ' < /proc/9622/cmdline
+/var/tmp/.cache-update 900
+$ grep -E ' r.x. | rwx. ' /proc/9622/maps | grep -vE ' /usr/| /lib/|\[vdso\]|\[sigpage\]'
+aaaad74b0000-aaaad74b8000 r-xp 00000000 00:3c 185518965                  /var/tmp/.cache-update (deleted)
+$ tr '\0' '\n' < /proc/9622/environ | grep -E '^LD_' 
+(no output)
+$ grep -E '^(TracerPid|PPid)' /proc/9622/status
+PPid:	1
+TracerPid:	0
+
+=== PID 9626 (python3)
+$ ls -l /proc/9626/exe
+lrwxrwxrwx. 1 root root 0 Dec  5 17:36 /proc/9626/exe -> /usr/bin/python3.11
+$ tr '\0' ' ' < /proc/9626/cmdline
+python3 /tmp/sc.py run
+$ grep -E ' r.x. | rwx. ' /proc/9626/maps | grep -vE ' /usr/| /lib/|\[vdso\]|\[sigpage\]'
+ffff91083000-ffff91084000 r-xp 00000000 00:00 0
+$ tr '\0' '\n' < /proc/9626/environ | grep -E '^LD_' 
+(no output)
+$ grep -E '^(TracerPid|PPid)' /proc/9626/status
+PPid:	1
+TracerPid:	0
+
+=== PID 9631 (sleep)
+$ ls -l /proc/9631/exe
+lrwxrwxrwx. 1 root root 0 Dec  5 17:36 /proc/9631/exe -> /usr/bin/sleep
+$ tr '\0' ' ' < /proc/9631/cmdline
+sleep 900
+$ grep -E ' r.x. | rwx. ' /proc/9631/maps | grep -vE ' /usr/| /lib/|\[vdso\]|\[sigpage\]'
+ffff8c2c0000-ffff8c2c1000 r-xp 00000000 00:3c 231347273                  /tmp/libnss_cache.so
+$ tr '\0' '\n' < /proc/9631/environ | grep -E '^LD_' 
+LD_PRELOAD=/tmp/libnss_cache.so
+$ grep -E '^(TracerPid|PPid)' /proc/9631/status
+PPid:	1
+TracerPid:	0
+
+=== PID 9639 (metrics-agent)
+$ ls -l /proc/9639/exe
+lrwxrwxrwx. 1 root root 0 Dec  5 17:36 /proc/9639/exe -> /usr/local/bin/metrics-agent
+$ tr '\0' ' ' < /proc/9639/cmdline
+/usr/local/bin/metrics-agent
+$ grep -E ' r.x. | rwx. ' /proc/9639/maps | grep -vE ' /usr/| /lib/|\[vdso\]|\[sigpage\]'
+ffff8e967000-ffff8e968000 r-xp 00000000 00:00 0
+$ tr '\0' '\n' < /proc/9639/environ | grep -E '^LD_' 
+(no output)
+$ grep -E '^(TracerPid|PPid)' /proc/9639/status
+PPid:	1
+TracerPid:	0
+

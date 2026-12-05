@@ -1,0 +1,31 @@
+nanshe 0.2.0 | host 7acaf18e872f | linux/aarch64 | 25 processes | 206 findings in 25 processes
+
+HIGH (2)
+[9626] python3  52 regions, 22 MiB
+    X-PRIV,THR-PRIV,SHC    1 x 4 KiB             r-x  score  70  <anon> (reduced: jit:python)
+        0xffff91083000
+[9639] metrics-agent  16 regions, 1.9 MiB
+    X-PRIV,THR-PRIV        1 x 4 KiB             r-x  score  70  <anon>
+        0xffff8e967000
+
+SUSPICIOUS (3)
+[9620] 3  19 regions, 2.5 MiB
+    MEMFD                  1 x 32 KiB            r-x  score  40  memfd:kworker
+        0xaaaac7950000
+[9622] .cache-update  17 regions, 2.1 MiB
+    DEL-EXEC               1 x 32 KiB            r-x  score  30  /var/tmp/.cache-update
+        0xaaaad74b0000
+[9631] sleep  21 regions, 2.1 MiB
+    X-TMP                  1 x 4 KiB             r-x  score  30  /tmp/libnss_cache.so
+        0xffff8c2c0000
+
+TAGS
+    DEL-EXEC  executable mapping of deleted file /var/tmp/.cache-update
+    MEMFD     executable mapping memfd:kworker
+    SHC       code patterns typical of shellcode: direct system call (svc) in code without a file @ 0xffff91083014
+    THR-PRIV  thread
+    X-PRIV    executable private/anonymous memory not backed by a file
+    X-TMP     executable mapping of a file from a world-writable directory (/tmp/libnss_cache.so)
+
+Processes: high 2, suspicious 3 | print threshold "suspicious"
+Every region on its own line, with entropy and descriptions: option --regions; full result: --json <file>.

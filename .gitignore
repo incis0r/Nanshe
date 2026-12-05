@@ -25,3 +25,6 @@ fuzz/Cargo.lock
 
 # zrzuty awaryjne narzędzi budujących
 *.core
+
+# studium przypadku: wynik skanu jest odtwarzany skryptem
+docs/examples/case-study/scan.json

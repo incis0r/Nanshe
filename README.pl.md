@@ -4,6 +4,59 @@
 
 Triage pamięci: wskazuje regiony, którym powinien przyjrzeć się człowiek. Pełny opis: [docs/pl/dokumentacja-0.1.0.md](docs/pl/dokumentacja-0.1.0.md). Wersja angielska tego pliku: [README.md](README.md).
 
+## Jak wygląda wynik
+
+Skan 25 procesów małego serwera Linux z sześcioma podłożonymi technikami działania w pamięci trwał **3,8 s**. Początek wydruku (przebieg po angielsku):
+
+```text
+nanshe 0.2.0 | host 7acaf18e872f | linux/aarch64 | 25 processes | 206 findings in 25 processes
+
+HIGH (2)
+[9626] python3  52 regions, 22 MiB
+    X-PRIV,THR-PRIV,SHC    1 x 4 KiB             r-x  score  70  <anon> (reduced: jit:python)
+[9639] metrics-agent  16 regions, 1.9 MiB
+    X-PRIV,THR-PRIV        1 x 4 KiB             r-x  score  70  <anon>
+
+SUSPICIOUS (3)
+[9620] 3  19 regions, 2.5 MiB
+    MEMFD                  1 x 32 KiB            r-x  score  40  memfd:kworker
+...
+TAGS
+    MEMFD                  1 x 32 KiB            r-x  score  40  memfd:kworker
+    X-TMP                  1 x 4 KiB             r-x  score  30  /tmp/libnss_cache.so
+    MEMFD     executable mapping memfd:kworker
+    X-TMP     executable mapping of a file from a world-writable directory (/tmp/libnss_cache.so)
+```
+
+Raport z tego skanu zaczyna się od procesów do sprawdzenia w pierwszej kolejności:
+
+| Priority | Process | Why |
+|---|---|---|
+| P1 | 9626 python3 | A characteristic is present that a just-in-time (JIT) runtime does not explain: THR-PRIV (thread running from memory not backed by a file). |
+| P1 | 9639 metrics-agent | A characteristic is present that a just-in-time (JIT) runtime does not explain: THR-PRIV (thread running from memory not backed by a file). |
+| P1 | 9620 3 | A characteristic is present that a just-in-time (JIT) runtime does not explain: MEMFD (code from a file that exists only in memory). |
+| P1 | 9631 sleep | The variable LD\_PRELOAD forces a library from a temporary directory (/tmp/libnss\_cache.so) into this program, and its code is mapped as executable. System programs do not load code from such directories. |
+| P2 | 9622 .cache-update | Findings of severity "suspicious" in a program started from outside system directories. |
+
+To fragment [studium przypadku](docs/pl/studium-przypadku.md), które każdy może powtórzyć jednym skryptem: 5 podłożonych technik wykonujących kod zostało wykrytych, wariant chowający kod na czas uśpienia został pominięty, a żaden z 19 zwykłych procesów nie dostał znaleziska. Pierwszy przebieg studium dał 6 fałszywych alarmów i stawiał jedną technikę na końcu kolejki; studium opisuje, co zmieniono. Pełny raport z tego przebiegu: [Markdown](docs/examples/case-study/report.md), [PDF](docs/examples/case-study/report.pdf).
+
+Inne zmierzone czasy skanu: wszystkie 694 procesy stacji z macOS jako root w 31 s (19 z nich czytelnych; resztę chroni system).
+
+## Sprawdzenie pobranego pliku
+
+Pliki wydań buduje workflow [.github/workflows/release.yml](.github/workflows/release.yml) na runnerach GitHub. Dla każdego pliku workflow podpisuje atestację pochodzenia builda (Sigstore, przez atestacje artefaktów GitHub), która wiąże skrót SHA-256 pliku z repozytorium, commitem i przebiegiem, który go zbudował. Sprawdzenie pobranego pliku:
+
+```sh
+gh attestation verify nanshe-<wersja>-linux-x86_64 --repo incis0r/Nanshe
+sha256sum -c SHA256SUMS --ignore-missing
+```
+
+Pierwsze polecenie kończy się błędem dla pliku zmienionego albo zbudowanego poza workflow tego repozytorium. Paczki Windows i macOS są budowane z warstwą modelu językowego (cecha `llm`); statyczne binarki Linuksa są budowane bez niej i nie zawierają kodu sieciowego, więc można je kopiować na badany host bez dokładania tam klienta sieciowego. Warstwę na Linuksie daje build z `--features llm`.
+
+Pliki wyniku i raportu Nanshe zapisuje na Linuksie i macOS jako czytelne tylko dla właściciela (prawa 0600), więc po `sudo nanshe ...` należą do roota; na Windows prawa wynikają z katalogu docelowego. `nanshe map` uruchomiony jako root nie startuje przeglądarki, tylko wypisuje ścieżkę zapisanego pliku.
+
+Wydanie 0.2.0 powstało przed workflow i ma tylko `SHA256SUMS`. Workflow nie wydał jeszcze żadnej wersji, więc ścieżka atestacji jest na razie sprawdzona tylko przeglądem pliku workflow. Same pliki programu nie mają podpisu kodu wydawcy (Authenticode, notaryzacja Apple).
+
 ## Build i testy (kontener Linux, podman)
 
 ```sh
