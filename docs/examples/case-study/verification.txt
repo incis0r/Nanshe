@@ -1,65 +1,109 @@
-=== PID 9620 (3)
-$ ls -l /proc/9620/exe
-lrwxrwxrwx. 1 root root 0 Dec  5 17:36 /proc/9620/exe -> /memfd:kworker (deleted)
-$ tr '\0' ' ' < /proc/9620/cmdline
+=== PID 9710 (3)
+$ ls -l /proc/9710/exe
+lrwxrwxrwx. 1 root root 0 Dec 15 19:04 /proc/9710/exe -> /memfd:kworker (deleted)
+$ tr '\0' ' ' < /proc/9710/cmdline
 [kworker/0:1] 900
-$ grep -E ' r.x. | rwx. ' /proc/9620/maps | grep -vE ' /usr/| /lib/|\[vdso\]|\[sigpage\]'
-aaaac7950000-aaaac7958000 r-xp 00000000 00:01 1289                       /memfd:kworker (deleted)
-$ tr '\0' '\n' < /proc/9620/environ | grep -E '^LD_' 
+$ grep -E ' r.x. | rwx. ' /proc/9710/maps | grep -vE ' /usr/| /lib/|\[vdso\]|\[sigpage\]'
+aaaacd640000-aaaacd648000 r-xp 00000000 00:01 1152                       /memfd:kworker (deleted)
+$ tr '\0' '\n' < /proc/9710/environ | grep -E '^LD_' 
 (no output)
-$ grep -E '^(TracerPid|PPid)' /proc/9620/status
+$ grep -E '^(TracerPid|PPid)' /proc/9710/status
 PPid:	1
 TracerPid:	0
 
-=== PID 9622 (.cache-update)
-$ ls -l /proc/9622/exe
-lrwxrwxrwx. 1 root root 0 Dec  5 17:36 /proc/9622/exe -> /var/tmp/.cache-update (deleted)
-$ tr '\0' ' ' < /proc/9622/cmdline
+=== PID 9712 (.cache-update)
+$ ls -l /proc/9712/exe
+lrwxrwxrwx. 1 root root 0 Dec 15 19:04 /proc/9712/exe -> /var/tmp/.cache-update (deleted)
+$ tr '\0' ' ' < /proc/9712/cmdline
 /var/tmp/.cache-update 900
-$ grep -E ' r.x. | rwx. ' /proc/9622/maps | grep -vE ' /usr/| /lib/|\[vdso\]|\[sigpage\]'
-aaaad74b0000-aaaad74b8000 r-xp 00000000 00:3c 185518965                  /var/tmp/.cache-update (deleted)
-$ tr '\0' '\n' < /proc/9622/environ | grep -E '^LD_' 
+$ grep -E ' r.x. | rwx. ' /proc/9712/maps | grep -vE ' /usr/| /lib/|\[vdso\]|\[sigpage\]'
+aaaac5070000-aaaac5078000 r-xp 00000000 00:37 231478030                  /var/tmp/.cache-update (deleted)
+$ tr '\0' '\n' < /proc/9712/environ | grep -E '^LD_' 
 (no output)
-$ grep -E '^(TracerPid|PPid)' /proc/9622/status
+$ grep -E '^(TracerPid|PPid)' /proc/9712/status
 PPid:	1
 TracerPid:	0
 
-=== PID 9626 (python3)
-$ ls -l /proc/9626/exe
-lrwxrwxrwx. 1 root root 0 Dec  5 17:36 /proc/9626/exe -> /usr/bin/python3.11
-$ tr '\0' ' ' < /proc/9626/cmdline
+=== PID 9716 (python3)
+$ ls -l /proc/9716/exe
+lrwxrwxrwx. 1 root root 0 Dec 15 19:04 /proc/9716/exe -> /usr/bin/python3.11
+$ tr '\0' ' ' < /proc/9716/cmdline
 python3 /tmp/sc.py run
-$ grep -E ' r.x. | rwx. ' /proc/9626/maps | grep -vE ' /usr/| /lib/|\[vdso\]|\[sigpage\]'
-ffff91083000-ffff91084000 r-xp 00000000 00:00 0
-$ tr '\0' '\n' < /proc/9626/environ | grep -E '^LD_' 
+$ grep -E ' r.x. | rwx. ' /proc/9716/maps | grep -vE ' /usr/| /lib/|\[vdso\]|\[sigpage\]'
+ffff91c44000-ffff91c45000 r-xp 00000000 00:00 0
+$ tr '\0' '\n' < /proc/9716/environ | grep -E '^LD_' 
 (no output)
-$ grep -E '^(TracerPid|PPid)' /proc/9626/status
+$ grep -E '^(TracerPid|PPid)' /proc/9716/status
 PPid:	1
 TracerPid:	0
+$ # the region holding the reported address 0xffff91c44018
+$ grep '^ffff91c44000-' /proc/9716/maps
+ffff91c44000-ffff91c45000 r-xp 00000000 00:00 0
+$ gdb -p 9716 -batch -ex 'thread apply all bt 4' 2>/dev/null | grep -E '^Thread|^#'
+Thread 2 (Thread 0xffff914cf1a0 (LWP 9725) "python3"):
+#0  0x0000ffff91c44014 in ?? ()
+Thread 1 (Thread 0xffff91c40700 (LWP 9716) "python3"):
+#0  0x0000ffff919d6720 in clock_nanosleep () from /lib/aarch64-linux-gnu/libc.so.6
+#1  0x00000000005712c4 in ?? ()
+#2  0x00000000004c6acc in ?? ()
+#3  0x00000000004ba534 in PyObject_Vectorcall ()
 
-=== PID 9631 (sleep)
-$ ls -l /proc/9631/exe
-lrwxrwxrwx. 1 root root 0 Dec  5 17:36 /proc/9631/exe -> /usr/bin/sleep
-$ tr '\0' ' ' < /proc/9631/cmdline
+=== PID 9721 (sleep)
+$ ls -l /proc/9721/exe
+lrwxrwxrwx. 1 root root 0 Dec 15 19:04 /proc/9721/exe -> /usr/bin/sleep
+$ tr '\0' ' ' < /proc/9721/cmdline
 sleep 900
-$ grep -E ' r.x. | rwx. ' /proc/9631/maps | grep -vE ' /usr/| /lib/|\[vdso\]|\[sigpage\]'
-ffff8c2c0000-ffff8c2c1000 r-xp 00000000 00:3c 231347273                  /tmp/libnss_cache.so
-$ tr '\0' '\n' < /proc/9631/environ | grep -E '^LD_' 
+$ grep -E ' r.x. | rwx. ' /proc/9721/maps | grep -vE ' /usr/| /lib/|\[vdso\]|\[sigpage\]'
+ffff88d50000-ffff88d51000 r-xp 00000000 00:37 135466124                  /tmp/libnss_cache.so
+$ tr '\0' '\n' < /proc/9721/environ | grep -E '^LD_' 
 LD_PRELOAD=/tmp/libnss_cache.so
-$ grep -E '^(TracerPid|PPid)' /proc/9631/status
+$ grep -E '^(TracerPid|PPid)' /proc/9721/status
 PPid:	1
 TracerPid:	0
 
-=== PID 9639 (metrics-agent)
-$ ls -l /proc/9639/exe
-lrwxrwxrwx. 1 root root 0 Dec  5 17:36 /proc/9639/exe -> /usr/local/bin/metrics-agent
-$ tr '\0' ' ' < /proc/9639/cmdline
+=== PID 9729 (metrics-agent)
+$ ls -l /proc/9729/exe
+lrwxrwxrwx. 1 root root 0 Dec 15 19:04 /proc/9729/exe -> /usr/local/bin/metrics-agent
+$ tr '\0' ' ' < /proc/9729/cmdline
 /usr/local/bin/metrics-agent
-$ grep -E ' r.x. | rwx. ' /proc/9639/maps | grep -vE ' /usr/| /lib/|\[vdso\]|\[sigpage\]'
-ffff8e967000-ffff8e968000 r-xp 00000000 00:00 0
-$ tr '\0' '\n' < /proc/9639/environ | grep -E '^LD_' 
+$ grep -E ' r.x. | rwx. ' /proc/9729/maps | grep -vE ' /usr/| /lib/|\[vdso\]|\[sigpage\]'
+ffff811c1000-ffff811c2000 r-xp 00000000 00:00 0
+$ tr '\0' '\n' < /proc/9729/environ | grep -E '^LD_' 
 (no output)
-$ grep -E '^(TracerPid|PPid)' /proc/9639/status
+$ grep -E '^(TracerPid|PPid)' /proc/9729/status
 PPid:	1
 TracerPid:	0
+$ # the region holding the reported address 0xffff811c1210
+$ grep '^ffff811c1000-' /proc/9729/maps
+ffff811c1000-ffff811c2000 r-xp 00000000 00:00 0
+$ gdb -p 9729 -batch -ex 'thread apply all bt 4' 2>/dev/null | grep -E '^Thread|^#'
+Thread 1 (Thread 0xffff811c2f80 (LWP 9729) "metrics-agent"):
+#0  0x0000ffff8108b62c in pause () from /lib/aarch64-linux-gnu/libc.so.6
+#1  0x0000ffff811c1210 in ?? ()
+#2  0x0000ffff80ff7744 in ?? () from /lib/aarch64-linux-gnu/libc.so.6
+
+=== PID 9736 (telemetryd)
+$ ls -l /proc/9736/exe
+lrwxrwxrwx. 1 root root 0 Dec 15 19:04 /proc/9736/exe -> /usr/local/bin/telemetryd
+$ tr '\0' ' ' < /proc/9736/cmdline
+/usr/local/bin/telemetryd
+$ grep -E ' r.x. | rwx. ' /proc/9736/maps | grep -vE ' /usr/| /lib/|\[vdso\]|\[sigpage\]'
+(no output)
+$ tr '\0' '\n' < /proc/9736/environ | grep -E '^LD_' 
+(no output)
+$ grep -E '^(TracerPid|PPid)' /proc/9736/status
+PPid:	1
+TracerPid:	0
+$ # the region holding the reported address 0xffff83bb0210
+$ grep '^ffff83bb0000-' /proc/9736/maps
+ffff83bb0000-ffff83bb3000 rw-p 00000000 00:00 0
+$ gdb -p 9736 -batch -ex 'thread apply all bt 4' 2>/dev/null | grep -E '^Thread|^#'
+Thread 2 (Thread 0xffff839bf1a0 (LWP 9737) "telemetryd"):
+#0  0x0000ffff83a7b668 in pause () from /lib/aarch64-linux-gnu/libc.so.6
+#1  0x0000ffff83bb0210 in ?? ()
+#2  0x0000ffff83a41a50 in ?? () from /lib/aarch64-linux-gnu/libc.so.6
+#3  0x0000ffff83aab95c in ?? () from /lib/aarch64-linux-gnu/libc.so.6
+Thread 1 (Thread 0xffff83bb1f80 (LWP 9736) "telemetryd"):
+#0  0x0000ffff83a7b668 in pause () from /lib/aarch64-linux-gnu/libc.so.6
+#1  0x0000aaaab98609e0 in main ()
 

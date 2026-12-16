@@ -8,7 +8,9 @@ use std::time::Duration;
 /// przez klienta: treść odpowiedzi z błędem jest potrzebna w komunikacie.
 pub fn agent(connect: Duration, total: Duration, redirects: Option<u32>) -> ureq::Agent {
     let mut c = ureq::Agent::config_builder().timeout_connect(Some(connect)).timeout_global(Some(total)).http_status_as_error(false);
-    if let Some(n) = redirects { c = c.max_redirects(n); }
+    if let Some(n) = redirects {
+        c = c.max_redirects(n);
+    }
     c.build().into()
 }
 

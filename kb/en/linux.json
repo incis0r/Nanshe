@@ -36,7 +36,7 @@
    "tech": "Executable mapping with no file path in /proc/<pid>/maps (anonymous memory), excluding kernel regions ([vdso] and similar)."
   },
   "THR-PRIV": {
-   "tech": "The instruction address from /proc/<pid>/task/<tid>/syscall points to a memory region not backed by a file. Only threads waiting in a system call are assessed. In addition the stack of every such thread is searched from the stack pointer upwards: a word pointing into executable memory not backed by a file, right after a call instruction, is a return address into such code (code without a file called the function the thread waits in). The stack is not unwound frame by frame, and a return address into non-executable memory is not recognised."
+   "tech": "The instruction address from /proc/<pid>/task/<tid>/syscall points to a memory region not backed by a file. Only threads waiting in a system call are assessed. In addition the stack of every such thread is searched from the stack pointer upwards: a word pointing into executable memory not backed by a file, right after a call instruction, is a return address into such code (code without a file called the function the thread waits in). The stack is also unwound frame by frame from the .eh_frame tables of modules (x86_64, aarch64): a return address into memory not backed by a file that is not executable looks like code hidden while sleeping. The kernel exposes only the stack pointer and the instruction address, so unwinding stops at a frame that needs another register; the report says how many stacks were unwound to the bottom."
   },
   "IMG-MOD": {
    "tech": "Executable, non-writable file mapping with a non-zero Anonymous field in /proc/<pid>/smaps (pages copied on write)."

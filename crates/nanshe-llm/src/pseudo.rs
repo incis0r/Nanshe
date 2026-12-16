@@ -12,8 +12,8 @@ pub struct Pseudo {
 
 /// Przedrostki, po których stoi nazwa użytkownika (dopasowanie bez względu na wielkość liter;
 /// "/Users/" obejmuje też zapis C:/Users/).
-const HOME_PREFIXES: &[&str] = &["/home/", "/Users/", "\\Users\\", "\\Documents and Settings\\", "/Documents and Settings/",
-    "USERNAME=", "LOGNAME=", "USER="];
+const HOME_PREFIXES: &[&str] =
+    &["/home/", "/Users/", "\\Users\\", "\\Documents and Settings\\", "/Documents and Settings/", "USERNAME=", "LOGNAME=", "USER="];
 /// Katalogi wspólne, które nie identyfikują osoby.
 const NOT_USERS: &[&str] = &["Public", "Shared", "Default", "All Users"];
 
@@ -21,10 +21,14 @@ impl Pseudo {
     pub fn new(host: &str) -> Self {
         Pseudo { host: Some(host.to_string()).filter(|h| h.len() >= 3), map: Vec::new() }
     }
-    pub fn replaced(&self) -> usize { self.map.len() }
+    pub fn replaced(&self) -> usize {
+        self.map.len()
+    }
 
     fn label(&mut self, real: &str, kind: &str) -> String {
-        if let Some((_, l)) = self.map.iter().find(|(r, _)| r == real) { return l.clone(); }
+        if let Some((_, l)) = self.map.iter().find(|(r, _)| r == real) {
+            return l.clone();
+        }
         let n = self.map.iter().filter(|(_, l)| l.starts_with(kind)).count() + 1;
         let l = format!("{kind}_{n}");
         self.map.push((real.to_string(), l.clone()));
@@ -47,11 +51,16 @@ impl Pseudo {
         if let Some(h) = self.host.clone() {
             let short = h.split('.').next().unwrap_or("").to_string();
             for name in [h.clone(), short] {
-                if name.len() < 3 || (name != h && name == h.split('.').next().unwrap_or("") && !h.contains('.')) { continue; }
+                if name.len() < 3 || (name != h && name == h.split('.').next().unwrap_or("") && !h.contains('.')) {
+                    continue;
+                }
                 let mut from = 0;
                 while let Some(i) = find_ci(&out, &name, from) {
                     let end = i + name.len();
-                    if !host_match_ok(&out, i, end) { from = end; continue; }
+                    if !host_match_ok(&out, i, end) {
+                        from = end;
+                        continue;
+                    }
                     let l = self.label(&name, "HOST");
                     out.replace_range(i..end, &l);
                     from = i + l.len();
@@ -65,9 +74,15 @@ impl Pseudo {
                 let start = i + pre.len();
                 // segment ścieżki kończy się separatorem; wartość zmiennej także odstępem lub średnikiem
                 let env = pre.ends_with('=');
-                let end = out[start..].find(|c: char| matches!(c, '/' | '\\') || (env && (c == ';' || c == '&' || c.is_whitespace()))).map(|e| start + e).unwrap_or(out.len());
+                let end = out[start..]
+                    .find(|c: char| matches!(c, '/' | '\\') || (env && (c == ';' || c == '&' || c.is_whitespace())))
+                    .map(|e| start + e)
+                    .unwrap_or(out.len());
                 let user = out[start..end].to_string();
-                if user.is_empty() || NOT_USERS.iter().any(|n| n.eq_ignore_ascii_case(&user)) || self.map.iter().any(|(_, l)| *l == user) { from = end.max(start); continue; }
+                if user.is_empty() || NOT_USERS.iter().any(|n| n.eq_ignore_ascii_case(&user)) || self.map.iter().any(|(_, l)| *l == user) {
+                    from = end.max(start);
+                    continue;
+                }
                 let l = self.label(&user, "USER");
                 out.replace_range(start..end, &l);
                 from = start + l.len();
@@ -79,9 +94,11 @@ impl Pseudo {
         // Wyjątek: krótka wartość (do 5 znaków) otoczona literami, np. "ann" w "scanner", bo inaczej
         // znikałyby zwykłe słowa i nazwy funkcji potrzebne w analizie.
         let mut known = self.map.clone();
-        known.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+        known.sort_by_key(|e| std::cmp::Reverse(e.0.len()));
         for (real, label) in known {
-            if real.len() < 3 { continue; }
+            if real.len() < 3 {
+                continue;
+            }
             let word = |c: char| c.is_alphanumeric() || c == '_';
             let mut from = 0;
             while let Some(i) = find_ci(&out, &real, from) {
@@ -98,7 +115,10 @@ impl Pseudo {
                 let token = out[ts..te].to_string();
                 let in_letters = before.map(|c| c.is_alphabetic()).unwrap_or(false) || after.map(|c| c.is_alphabetic()).unwrap_or(false);
                 // token będący etykietą (USER_2) albo zwykłe słowo zawierające krótką wartość: bez zmian
-                if self.map.iter().any(|(_, l)| *l == token) || (real.len() <= 5 && in_letters) { from = end; continue; }
+                if self.map.iter().any(|(_, l)| *l == token) || (real.len() <= 5 && in_letters) {
+                    from = end;
+                    continue;
+                }
                 let l = self.label(&token, "USER");
                 out.replace_range(ts..te, &l);
                 from = ts + l.len();
@@ -120,13 +140,17 @@ impl Pseudo {
             let boundary = i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b':' || b[i - 1] == b'.' || b[i - 1] == b'_');
             if part(b[i]) && boundary {
                 let mut j = i;
-                while j < b.len() && part(b[j]) { j += 1; }
+                while j < b.len() && part(b[j]) {
+                    j += 1;
+                }
                 let run = &s[i..j];
                 let after_ok = j == b.len() || !(b[j].is_ascii_alphanumeric() || b[j] == b'_' || b[j] == b'.');
                 let looks = run.matches(':').count() >= 2 && run.len() >= 3 && run.chars().any(|c| c.is_ascii_hexdigit() || run == "::");
                 if after_ok && looks && run.parse::<std::net::Ipv6Addr>().is_ok() && (run.contains("::") || run.matches(':').count() == 7) {
                     out.push_str(&self.label(run, "IP"));
-                } else { out.push_str(run); }
+                } else {
+                    out.push_str(run);
+                }
                 i = j;
             } else {
                 let ch = s[i..].chars().next().expect("znak");
@@ -144,14 +168,23 @@ impl Pseudo {
         while i < b.len() {
             if b[i].is_ascii_digit() && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'.')) {
                 let mut j = i;
-                while j < b.len() && (b[j].is_ascii_digit() || b[j] == b'.') { j += 1; }
-                while b[j - 1] == b'.' { j -= 1; } // kropka kończąca zdanie nie należy do adresu
+                while j < b.len() && (b[j].is_ascii_digit() || b[j] == b'.') {
+                    j += 1;
+                }
+                while b[j - 1] == b'.' {
+                    j -= 1;
+                } // kropka kończąca zdanie nie należy do adresu
                 let run = &s[i..j];
                 let boundary = j == b.len() || !b[j].is_ascii_alphanumeric();
                 let parts: Vec<&str> = run.split('.').collect();
-                if boundary && parts.len() == 4 && parts.iter().all(|p| !p.is_empty() && p.len() <= 3 && p.parse::<u16>().map(|n| n <= 255).unwrap_or(false)) {
+                if boundary
+                    && parts.len() == 4
+                    && parts.iter().all(|p| !p.is_empty() && p.len() <= 3 && p.parse::<u16>().map(|n| n <= 255).unwrap_or(false))
+                {
                     out.push_str(&self.label(run, "IP"));
-                } else { out.push_str(run); }
+                } else {
+                    out.push_str(run);
+                }
                 i = j;
             } else {
                 // kopiujemy cały znak UTF-8, nie pojedynczy bajt
@@ -169,9 +202,11 @@ impl Pseudo {
         let mut out = text.to_string();
         // dłuższe etykiety najpierw, żeby USER_1 nie nadpisał początku USER_10
         let mut m: Vec<&(String, String)> = self.map.iter().collect();
-        m.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
+        m.sort_by_key(|e| std::cmp::Reverse(e.1.len()));
         for (real, label) in m {
-            if real.chars().all(|c| !c.is_control() && c != '"' && c != '\\') { out = out.replace(label, real); }
+            if real.chars().all(|c| !c.is_control() && c != '"' && c != '\\') {
+                out = out.replace(label, real);
+            }
         }
         out
     }
@@ -185,8 +220,14 @@ fn host_match_ok(s: &str, i: usize, end: usize) -> bool {
     let word = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
     let before = s[..i].chars().next_back();
     let after = s[end..].chars().next();
-    if before.map(word).unwrap_or(false) || after.map(word).unwrap_or(false) { return false; }
-    let prev2 = { let mut it = s[..i].chars().rev(); it.next(); it.next() };
+    if before.map(word).unwrap_or(false) || after.map(word).unwrap_or(false) {
+        return false;
+    }
+    let prev2 = {
+        let mut it = s[..i].chars().rev();
+        it.next();
+        it.next()
+    };
     match (before, after) {
         (Some('/'), Some('/')) | (Some('/'), None) => prev2 == Some('/'),
         (Some('\\'), Some('\\')) | (Some('\\'), None) => prev2 == Some('\\'),
@@ -198,8 +239,11 @@ fn host_match_ok(s: &str, i: usize, end: usize) -> bool {
 /// Zwrócona pozycja jest granicą znaku: dopasowanie zaczyna się i kończy bajtami wzorca.
 fn find_ci(hay: &str, needle: &str, from: usize) -> Option<usize> {
     let (h, n) = (hay.as_bytes(), needle.as_bytes());
-    if n.is_empty() || from > h.len() || h.len() - from < n.len() { return None; }
-    (from..=h.len() - n.len()).find(|&i| h[i..i + n.len()].eq_ignore_ascii_case(n) && hay.is_char_boundary(i) && hay.is_char_boundary(i + n.len()))
+    if n.is_empty() || from > h.len() || h.len() - from < n.len() {
+        return None;
+    }
+    (from..=h.len() - n.len())
+        .find(|&i| h[i..i + n.len()].eq_ignore_ascii_case(n) && hay.is_char_boundary(i) && hay.is_char_boundary(i + n.len()))
 }
 
 #[cfg(test)]
@@ -214,7 +258,9 @@ mod tests {
             "strings": ["connect 10.20.30.40:443", "ws-finanse-07.corp", "/home/jkowalski/b", "/Users/Shared/x"], "score": 60, "id": "5:7f00:RWX" });
         let o = p.apply(&v);
         let s = o.to_string();
-        for leak in ["jkowalski", "anna.nowak", "10.20.30.40", "ws-finanse-07"] { assert!(!s.contains(leak), "wyciek: {leak} w {s}"); }
+        for leak in ["jkowalski", "anna.nowak", "10.20.30.40", "ws-finanse-07"] {
+            assert!(!s.contains(leak), "wyciek: {leak} w {s}");
+        }
         assert_eq!(o["backing"], "/home/USER_1/.cache/x.so");
         assert_eq!(o["win"], "C:\\Users\\USER_2\\AppData\\a.dll");
         assert_eq!(o["strings"][0], "connect IP_1:443");
@@ -222,7 +268,10 @@ mod tests {
         assert_eq!(o["strings"][3], "/Users/Shared/x");
         assert_eq!((o["score"].as_u64(), o["id"].as_str()), (Some(60), Some("5:7f00:RWX")));
         assert_eq!(p.replaced(), 4);
-        assert_eq!(p.reverse("{\"summary\":\"USER_1 na HOST_1 łączy się z IP_1\"}"), "{\"summary\":\"jkowalski na ws-finanse-07 łączy się z 10.20.30.40\"}");
+        assert_eq!(
+            p.reverse("{\"summary\":\"USER_1 na HOST_1 łączy się z IP_1\"}"),
+            "{\"summary\":\"jkowalski na ws-finanse-07 łączy się z 10.20.30.40\"}"
+        );
     }
 
     #[test]
@@ -243,15 +292,23 @@ mod tests {
         assert_eq!(p.reverse("{\"s\":\"USER_1\"}"), "{\"s\":\"USER_1\"}");
         // dziesiąta etykieta nie może zostać rozcięta przez pierwszą
         let mut p = Pseudo::new("host");
-        for i in 0..10 { p.apply_str(&format!("/home/u{i}/x")); }
+        for i in 0..10 {
+            p.apply_str(&format!("/home/u{i}/x"));
+        }
         assert_eq!(p.reverse("USER_10 USER_1"), "u9 u0");
     }
 
     #[test]
     fn case_and_short_host_do_not_bypass() {
         let mut p = Pseudo::new("DESKTOP-AB12CD3.corp.example");
-        for (i, leak) in [("c:\\users\\Anna.Nowak\\x.dll", "Anna.Nowak"), ("C:\\USERS\\jan\\y", "jan"), ("/HOME/ola/z", "ola"),
-            ("host desktop-ab12cd3.CORP.example up", "desktop-ab12cd3"), ("\\\\DESKTOP-AB12CD3\\share", "DESKTOP-AB12CD3"), ("Desktop-Ab12cd3", "Desktop-Ab12cd3")] {
+        for (i, leak) in [
+            ("c:\\users\\Anna.Nowak\\x.dll", "Anna.Nowak"),
+            ("C:\\USERS\\jan\\y", "jan"),
+            ("/HOME/ola/z", "ola"),
+            ("host desktop-ab12cd3.CORP.example up", "desktop-ab12cd3"),
+            ("\\\\DESKTOP-AB12CD3\\share", "DESKTOP-AB12CD3"),
+            ("Desktop-Ab12cd3", "Desktop-Ab12cd3"),
+        ] {
             let o = p.apply_str(i);
             assert!(!o.to_lowercase().contains(&leak.to_lowercase()), "wyciek {leak}: {o}");
         }
@@ -272,7 +329,9 @@ mod tests {
     #[test]
     fn generic_host_name_does_not_break_paths_or_words() {
         let mut p = Pseudo::new("dev");
-        for keep in ["/dev/shm/x", "/dev/null", "device", "devtools", "my-dev-box", "C:\\dev\\src"] { assert_eq!(p.apply_str(keep), keep, "{keep}"); }
+        for keep in ["/dev/shm/x", "/dev/null", "device", "devtools", "my-dev-box", "C:\\dev\\src"] {
+            assert_eq!(p.apply_str(keep), keep, "{keep}");
+        }
         // nazwa hosta jako całe słowo, w adresie URL i w ścieżce UNC nadal jest podmieniana
         assert_eq!(p.apply_str("host dev odpowiada"), "host HOST_1 odpowiada");
         assert_eq!(p.apply_str("http://dev/api i dev.corp"), "http://HOST_1/api i HOST_1.corp");
@@ -287,7 +346,9 @@ mod tests {
         assert_eq!(p.apply_str("connect [fe80::1c2a:5ff:fe00:1]:443"), "connect [IP_1]:443");
         assert_eq!(p.apply_str("peer 2001:db8:0:0:0:0:0:5 i ::1"), "peer IP_2 i IP_3");
         assert_eq!(p.apply_str("znowu fe80::1c2a:5ff:fe00:1"), "znowu IP_1", "ta sama wartość, ta sama etykieta");
-        for keep in ["12:34:56", "aa:bb:cc:dd:ee:ff", "std::string", "a::b::c", "Foo::bar()", "10:20", "::", "dead::beefy"] { assert_eq!(p.apply_str(keep), keep, "{keep}"); }
+        for keep in ["12:34:56", "aa:bb:cc:dd:ee:ff", "std::string", "a::b::c", "Foo::bar()", "10:20", "::", "dead::beefy"] {
+            assert_eq!(p.apply_str(keep), keep, "{keep}");
+        }
         assert_eq!(p.reverse("IP_2"), "2001:db8:0:0:0:0:0:5");
     }
 
@@ -311,8 +372,13 @@ mod tests {
     fn known_value_inside_a_token_masks_the_whole_token() {
         let mut p = Pseudo::new("h");
         assert_eq!(p.apply_str("/home/jkowalski/a"), "/home/USER_1/a");
-        for (i, leak) in [("backup jkowalski_backup.tar", "jkowalski"), ("konto jkowalski123", "jkowalski"), ("svc_JKowalski", "kowalski"),
-            ("adminjkowalskiadm", "jkowalski"), ("x jkowalski2 i jkowalski_backup y", "jkowalski")] {
+        for (i, leak) in [
+            ("backup jkowalski_backup.tar", "jkowalski"),
+            ("konto jkowalski123", "jkowalski"),
+            ("svc_JKowalski", "kowalski"),
+            ("adminjkowalskiadm", "jkowalski"),
+            ("x jkowalski2 i jkowalski_backup y", "jkowalski"),
+        ] {
             let o = p.apply_str(i);
             assert!(!o.to_lowercase().contains(leak), "wyciek {leak}: {o}");
         }

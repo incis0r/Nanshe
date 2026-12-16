@@ -91,9 +91,25 @@ Najważniejsze opcje `scan`:
 | `--no-context` | bez kontekstu systemowego i pełnej mapy regionów |
 | `--no-hashes` | bez skrótów plików |
 | `--max-region-mib N` | limit odczytu jednego regionu (domyślnie 64) |
+| `--jobs N` | liczba procesów skanowanych jednocześnie (domyślnie liczba rdzeni procesora, najwyżej 8; 1 skanuje po kolei). Wynik od niej nie zależy; pamięć robocza rośnie razem z nią, każdy wątek trzyma naraz najwyżej jeden region |
+| `--watch S` | obserwacja przez S sekund: skan jest powtarzany co `--interval` sekund, a wynik jest sumą znalezisk ze wszystkich próbek (zob. „Obserwacja: kilka próbek") |
+| `--interval S` | sekundy między początkami próbek przy `--watch` (domyślnie 2) |
 | `--heatmap` | mapa entropii wszystkich przeczytanych regionów |
 
 Kody wyjścia `scan`: 0 brak znalezisk od progu, 1 są znaleziska, 2 błąd, 3 wynik częściowy bez znalezisk.
+
+### Obserwacja: kilka próbek
+
+Jeden skan to jedna chwila. Kod, który jest wykonywalny tylko przez część czasu (implant zdejmujący prawo wykonania ze swojej pamięci na czas uśpienia, ładunek rozpakowany na moment), zostaje pominięty, gdy chwila jest zła. `nanshe scan --pid N --watch 30` albo `nanshe scan --all --watch 60 --interval 10` powtarza skan i zapisuje jeden wynik:
+
+- Wynik jest sumą znalezisk. Region jest opisany raz, próbką, w której miał najwyższą punktację; punktacja nie jest przeliczana ani sumowana między próbkami.
+- Pole `sampling` w wyniku podaje liczbę próbek, odstęp, czas trwania oraz dla każdego regionu ze znaleziskiem liczbę próbek, w których je miał (`seen`), na tle próbek, w których zbadano jego proces (`present`). Raport powtarza to pod regionem. Region widziany tylko w części próbek zmienia się w czasie; tak samo zachowują się środowiska kompilujące kod w locie, więc jest to informacja dla analityka i nie zmienia punktacji.
+- Proces to para: PID i plik programu. Jego opis (kontekst, mapa pamięci, pokrycie stosów) pochodzi z próbki, w której ważył najwięcej, a przy remisie z najpóźniejszej. Procesy, które zakończyły się w czasie obserwacji, zostają w wyniku; lista procesów jest pobierana przy każdej próbce, więc nowe procesy też są badane.
+- Próbka trwająca dłużej niż odstęp opóźnia następną. Pierwsza próbka musi się udać; błąd późniejszej (badany proces się zakończył) kończy obserwację, a wynik zawiera to, co zebrano. Skróty plików są liczone raz.
+- `nanshe vm` przyjmuje te same dwie opcje.
+- Ograniczenia: najwyżej 1000 próbek. Między próbkami nic nie jest obserwowane, więc kod wykonywalny krócej niż odstęp nadal może zostać pominięty; krótszy odstęp kosztuje proporcjonalnie więcej odczytów. Proces nadal nie jest nigdy zatrzymywany.
+
+Pomiar w kontenerze Linuksa (2026-12-15): próbka `sleepmask` (kod wykonywalny w co drugiej dwusekundowej fazie) nie dała nic w pojedynczych skanach wykonanych w fazie ukrycia, a `--watch` złapał `X-PRIV`; liczba próbek na region odzwierciedla, ile z nich trafiło w fazę wykonywalną, i zależy od czasu (obserwowano od 4 z 9 do wszystkich próbek).
 
 Najważniejsze opcje `report`: `--llm plik` albo `--no-llm`, `--md`, `--pdf`, `--min`, `--kb katalog` (własna baza wiedzy).
 
@@ -281,7 +297,7 @@ Tekst ma dwie warstwy. Opis każdej cechy jest zrozumiały bez przygotowania z a
 | Priorytet | Kiedy |
 |---|---|
 | P1 | cecha, której nie tłumaczy środowisko kompilujące kod w locie (`THR-PRIV`, `HDR`, `MEMFD`, `GUARD-X`, `IMG-MOD` w module ochronnym), albo waga „wysokie" w procesie bez rozpoznanego takiego środowiska |
-| P2 | waga „wysokie" z rozpoznanym środowiskiem albo bez mapy pamięci; waga „podejrzane" w programie spoza katalogów systemowych; kod z katalogu zapisywalnego dla wszystkich (`X-TMP`) w programie z katalogu systemowego; biblioteka wymuszona przez `LD_PRELOAD` albo `LD_AUDIT` (P1, gdy zmienna wskazuje plik z takiego katalogu zmapowany jako wykonywalny) |
+| P2 | waga „wysokie" z rozpoznanym środowiskiem albo bez mapy pamięci; waga „podejrzane" w programie spoza katalogów systemowych; kod z katalogu zapisywalnego dla wszystkich (`X-TMP`) w programie z katalogu systemowego; adres powrotu na stosie wątku, przed którym nie ma instrukcji wywołania (`STK-SPOOF`); biblioteka wymuszona przez `LD_PRELOAD` albo `LD_AUDIT` (P1, gdy zmienna wskazuje plik z takiego katalogu zmapowany jako wykonywalny) |
 | P3 | pozostałe |
 
 Po 0.1.0: znalezisko, którego wagę detektor obniżył poniżej 30 (patrz „Obniżone wagi" w [linux.md](linux.md)), nie liczy się do P1, a procesy tego samego programu o tym samym zestawie cech, priorytecie i wadze mają jeden wiersz przeglądu („+N" przy numerze procesu) i jeden rozdział („i N podobnych").

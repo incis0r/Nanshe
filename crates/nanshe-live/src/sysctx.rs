@@ -30,7 +30,11 @@ pub fn is_kernel_thread(stat: &str) -> bool {
     const PF_KTHREAD: u64 = 0x0020_0000;
     let Some(close) = stat.rfind(')') else { return false };
     // po nazwie w nawiasach: stan, ppid, pgrp, sesja, tty, tpgid, flags
-    stat.get(close + 1..).and_then(|r| r.split_whitespace().nth(6)).and_then(|f| f.parse::<u64>().ok()).map(|f| f & PF_KTHREAD != 0).unwrap_or(false)
+    stat.get(close + 1..)
+        .and_then(|r| r.split_whitespace().nth(6))
+        .and_then(|f| f.parse::<u64>().ok())
+        .map(|f| f & PF_KTHREAD != 0)
+        .unwrap_or(false)
 }
 
 /// Wartość pola z /proc/<pid>/status, np. "Uid" -> "1000 1000 1000 1000".
@@ -41,7 +45,9 @@ pub fn status_field<'a>(status: &'a str, key: &str) -> Option<&'a str> {
 pub fn cmdline(raw: &[u8]) -> Option<String> {
     let s = String::from_utf8_lossy(raw);
     let t = s.split('\0').filter(|a| !a.is_empty()).collect::<Vec<_>>().join(" ");
-    if t.is_empty() { return None; }
+    if t.is_empty() {
+        return None;
+    }
     Some(if t.chars().count() > MAX_CMDLINE { format!("{}...", t.chars().take(MAX_CMDLINE).collect::<String>()) } else { t })
 }
 
@@ -55,7 +61,11 @@ pub fn parse_addr(s: &str) -> Option<String> {
         4 => Some(format!("{}.{}.{}.{}:{port}", bytes[3], bytes[2], bytes[1], bytes[0])),
         16 => {
             let mut b = [0u8; 16];
-            for (i, w) in bytes.chunks(4).enumerate() { for k in 0..4 { b[i * 4 + k] = w[3 - k]; } }
+            for (i, w) in bytes.chunks(4).enumerate() {
+                for k in 0..4 {
+                    b[i * 4 + k] = w[3 - k];
+                }
+            }
             Some(format!("[{}]:{port}", std::net::Ipv6Addr::from(b)))
         }
         _ => None,
@@ -64,8 +74,17 @@ pub fn parse_addr(s: &str) -> Option<String> {
 
 fn tcp_state(code: &str) -> &'static str {
     match code {
-        "01" => "ESTABLISHED", "02" => "SYN_SENT", "03" => "SYN_RECV", "04" => "FIN_WAIT1", "05" => "FIN_WAIT2",
-        "06" => "TIME_WAIT", "07" => "CLOSE", "08" => "CLOSE_WAIT", "09" => "LAST_ACK", "0A" => "LISTEN", "0B" => "CLOSING",
+        "01" => "ESTABLISHED",
+        "02" => "SYN_SENT",
+        "03" => "SYN_RECV",
+        "04" => "FIN_WAIT1",
+        "05" => "FIN_WAIT2",
+        "06" => "TIME_WAIT",
+        "07" => "CLOSE",
+        "08" => "CLOSE_WAIT",
+        "09" => "LAST_ACK",
+        "0A" => "LISTEN",
+        "0B" => "CLOSING",
         _ => "?",
     }
 }
@@ -75,8 +94,17 @@ pub fn parse_inet(table: &str, proto: &str) -> HashMap<u64, Socket> {
     let mut m = HashMap::new();
     for l in table.lines().skip(1) {
         let f: Vec<&str> = l.split_whitespace().collect();
-        let (Some(local), Some(remote), Some(st), Some(ino)) = (f.get(1).and_then(|a| parse_addr(a)), f.get(2).and_then(|a| parse_addr(a)), f.get(3), f.get(9).and_then(|i| i.parse::<u64>().ok())) else { continue };
-        if ino == 0 { continue; }
+        let (Some(local), Some(remote), Some(st), Some(ino)) = (
+            f.get(1).and_then(|a| parse_addr(a)),
+            f.get(2).and_then(|a| parse_addr(a)),
+            f.get(3),
+            f.get(9).and_then(|i| i.parse::<u64>().ok()),
+        ) else {
+            continue;
+        };
+        if ino == 0 {
+            continue;
+        }
         let unconnected = remote.ends_with(":0");
         let state = if proto.starts_with("tcp") { Some(tcp_state(st).to_string()) } else { None };
         m.insert(ino, Socket { proto: proto.into(), local, remote: (!unconnected).then_some(remote), state });
@@ -91,20 +119,43 @@ pub fn parse_unix(table: &str) -> HashMap<u64, Socket> {
         let f: Vec<&str> = l.split_whitespace().collect();
         let Some(ino) = f.get(6).and_then(|i| i.parse::<u64>().ok()) else { continue };
         let path = f.get(7..).map(|p| p.join(" ")).unwrap_or_default();
-        m.insert(ino, Socket { proto: "unix".into(), local: if path.is_empty() { tr!("(bez nazwy)", "(unnamed)").into() } else { path }, remote: None, state: None });
+        m.insert(
+            ino,
+            Socket {
+                proto: "unix".into(),
+                local: if path.is_empty() { tr!("(bez nazwy)", "(unnamed)").into() } else { path },
+                remote: None,
+                state: None,
+            },
+        );
     }
     m
 }
 
 /// Cel deskryptora (/proc/<pid>/fd/N) -> (rodzaj, cel bez sufiksu, czy usunięty, i-węzeł gniazda).
 pub fn classify_fd(target: &str) -> (&'static str, String, bool, Option<u64>) {
-    let (t, deleted) = match target.strip_suffix(" (deleted)") { Some(t) => (t, true), None => (target, false) };
-    if let Some(i) = t.strip_prefix("socket:[").and_then(|r| r.strip_suffix(']')) { return ("socket", t.into(), false, i.parse().ok()); }
-    if t.starts_with("pipe:[") { return ("pipe", t.into(), false, None); }
-    if t.starts_with("anon_inode:") { return ("anon", t.into(), false, None); }
-    if let Some(m) = t.strip_prefix("/memfd:") { return ("memfd", format!("memfd:{m}"), deleted, None); }
-    if t.starts_with("/dev/") { return ("device", t.into(), deleted, None); }
-    if t.starts_with('/') { return ("file", t.into(), deleted, None); }
+    let (t, deleted) = match target.strip_suffix(" (deleted)") {
+        Some(t) => (t, true),
+        None => (target, false),
+    };
+    if let Some(i) = t.strip_prefix("socket:[").and_then(|r| r.strip_suffix(']')) {
+        return ("socket", t.into(), false, i.parse().ok());
+    }
+    if t.starts_with("pipe:[") {
+        return ("pipe", t.into(), false, None);
+    }
+    if t.starts_with("anon_inode:") {
+        return ("anon", t.into(), false, None);
+    }
+    if let Some(m) = t.strip_prefix("/memfd:") {
+        return ("memfd", format!("memfd:{m}"), deleted, None);
+    }
+    if t.starts_with("/dev/") {
+        return ("device", t.into(), deleted, None);
+    }
+    if t.starts_with('/') {
+        return ("file", t.into(), deleted, None);
+    }
     ("other", t.into(), deleted, None)
 }
 
@@ -123,22 +174,38 @@ pub fn scanner_privileges(status: &str) -> (String, bool) {
     let uid = status_field(status, "Uid").and_then(|v| v.split_whitespace().nth(1)?.parse::<u32>().ok());
     let ptrace = status_field(status, "CapEff").and_then(|v| u64::from_str_radix(v, 16).ok()).map(|c| c & (1 << 19) != 0).unwrap_or(false);
     let full = uid == Some(0) && ptrace;
-    (format!("{}; CAP_SYS_PTRACE: {}", match uid { Some(0) => "root".to_string(), Some(u) => trf!("zwykły użytkownik (uid {u})", "regular user (uid {u})"), None => tr!("użytkownik nieznany", "unknown user").into() }, if ptrace { tr!("tak", "yes") } else { tr!("nie", "no") }), !full)
+    (
+        format!(
+            "{}; CAP_SYS_PTRACE: {}",
+            match uid {
+                Some(0) => "root".to_string(),
+                Some(u) => trf!("zwykły użytkownik (uid {u})", "regular user (uid {u})"),
+                None => tr!("użytkownik nieznany", "unknown user").into(),
+            },
+            if ptrace { tr!("tak", "yes") } else { tr!("nie", "no") }
+        ),
+        !full,
+    )
 }
 
 /// Zmienne środowiskowe wpływające na ładowanie kodu; reszty środowiska nie zbieramy.
 pub fn loader_env(environ: &[u8]) -> Vec<(String, String)> {
-    String::from_utf8_lossy(environ).split('\0').filter_map(|kv| {
-        let (k, v) = kv.split_once('=')?;
-        ["LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH"].contains(&k).then(|| (k.to_string(), v.chars().take(300).collect()))
-    }).collect()
+    String::from_utf8_lossy(environ)
+        .split('\0')
+        .filter_map(|kv| {
+            let (k, v) = kv.split_once('=')?;
+            ["LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH"].contains(&k).then(|| (k.to_string(), v.chars().take(300).collect()))
+        })
+        .collect()
 }
 
 /// Adres instrukcji z /proc/<pid>/task/<tid>/syscall: "numer arg0..arg5 sp pc" albo "-1 sp pc"
 /// dla wątku zablokowanego poza wywołaniem systemowym. "running" i błędne dane dają None.
 pub fn syscall_pc(line: &str) -> Option<u64> {
     let f: Vec<&str> = line.split_whitespace().collect();
-    if f.len() < 3 || f[0] == "running" { return None; }
+    if f.len() < 3 || f[0] == "running" {
+        return None;
+    }
     let pc = f.last()?.strip_prefix("0x")?;
     u64::from_str_radix(pc, 16).ok().filter(|v| *v != 0)
 }
@@ -147,7 +214,9 @@ pub fn syscall_pc(line: &str) -> Option<u64> {
 /// Wątek zablokowany poza wywołaniem ("-1 sp pc"), działający i błędne dane dają None.
 pub fn syscall_sp_pc(line: &str) -> Option<(u64, u64)> {
     let f: Vec<&str> = line.split_whitespace().collect();
-    if f.len() != 9 || f[0].parse::<u32>().is_err() { return None; }
+    if f.len() != 9 || f[0].parse::<u32>().is_err() {
+        return None;
+    }
     let hex = |s: &str| u64::from_str_radix(s.strip_prefix("0x")?, 16).ok().filter(|v| *v != 0);
     Some((hex(f[7])?, hex(f[8])?))
 }
@@ -170,7 +239,9 @@ pub fn smaps_anonymous(smaps: &str) -> HashMap<u64, SmapsEntry> {
     let mut base: Option<u64> = None;
     for l in smaps.lines() {
         if let Some(v) = l.strip_prefix("Anonymous:") {
-            if let (Some(b), Some(kb)) = (base, v.split_whitespace().next().and_then(|x| x.parse::<u64>().ok())) { out.entry(b).or_default().anonymous = kb * 1024; }
+            if let (Some(b), Some(kb)) = (base, v.split_whitespace().next().and_then(|x| x.parse::<u64>().ok())) {
+                out.entry(b).or_default().anonymous = kb * 1024;
+            }
         } else if let Some((range, rest)) = l.split_once(' ') {
             // nagłówek mapowania: "start-end perms offset dev inode ..."; wiersze pól mają dwukropek w pierwszym słowie
             if let Some((a, b)) = range.split_once('-') {
@@ -192,16 +263,28 @@ pub fn smaps_anonymous(smaps: &str) -> HashMap<u64, SmapsEntry> {
 /// (urządzenia i potoki nie są otwierane), potem otwarcie i ponowna kontrola na otwartym uchwycie.
 fn open_regular(path: &str) -> std::result::Result<(std::fs::File, std::fs::Metadata), String> {
     let before = std::fs::metadata(path).map_err(|e| e.to_string())?;
-    if !before.is_file() { return Err(tr!("nie jest zwykłym plikiem", "not a regular file").into()); }
+    if !before.is_file() {
+        return Err(tr!("nie jest zwykłym plikiem", "not a regular file").into());
+    }
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
     #[cfg(target_os = "linux")]
-    { use std::os::unix::fs::OpenOptionsExt; opts.custom_flags(0o4000 | 0o400); } // O_NONBLOCK | O_NOCTTY
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0o4000 | 0o400);
+    } // O_NONBLOCK | O_NOCTTY
     let f = opts.open(path).map_err(|e| e.to_string())?;
     let m = f.metadata().map_err(|e| e.to_string())?;
-    if !m.is_file() { return Err(tr!("nie jest zwykłym plikiem", "not a regular file").into()); }
+    if !m.is_file() {
+        return Err(tr!("nie jest zwykłym plikiem", "not a regular file").into());
+    }
     #[cfg(unix)]
-    { use std::os::unix::fs::MetadataExt; if (m.dev(), m.ino()) != (before.dev(), before.ino()) { return Err(tr!("plik podmieniony między sprawdzeniem a otwarciem", "file replaced between check and open").into()); } }
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (m.dev(), m.ino()) != (before.dev(), before.ino()) {
+            return Err(tr!("plik podmieniony między sprawdzeniem a otwarciem", "file replaced between check and open").into());
+        }
+    }
     Ok((f, m))
 }
 
@@ -215,7 +298,10 @@ pub fn read_file_range(path: &str, off: u64, len: u64) -> std::result::Result<(V
     use std::io::{Read, Seek, SeekFrom};
     let (mut f, m) = open_regular(path)?;
     #[cfg(unix)]
-    let id = { use std::os::unix::fs::MetadataExt; (m.dev(), m.ino()) };
+    let id = {
+        use std::os::unix::fs::MetadataExt;
+        (m.dev(), m.ino())
+    };
     #[cfg(not(unix))]
     let id = (0u64, 0u64);
     let want = len.min(MAX_COMPARE_BYTES).min(m.len().saturating_sub(off.min(m.len())));
@@ -230,13 +316,22 @@ pub fn read_file_range(path: &str, off: u64, len: u64) -> std::result::Result<(V
 pub fn count_diff(mem: &[u8], file: &[u8]) -> (u64, Option<usize>) {
     let (mut n, mut first) = (0u64, None);
     for (i, b) in mem.iter().enumerate() {
-        if *b != file.get(i).copied().unwrap_or(0) { n += 1; if first.is_none() { first = Some(i); } }
+        if *b != file.get(i).copied().unwrap_or(0) {
+            n += 1;
+            if first.is_none() {
+                first = Some(i);
+            }
+        }
     }
     (n, first)
 }
 
 /// Wynik liczenia skrótu: rozmiar wg otwartego uchwytu i skrót albo powód jego braku.
-pub struct Hashed { pub size: u64, pub sha256: Option<String>, pub why: Option<String> }
+pub struct Hashed {
+    pub size: u64,
+    pub sha256: Option<String>,
+    pub why: Option<String>,
+}
 
 /// SHA-256 pliku. Najpierw zapytanie o typ bez otwierania: urządzenia, potoki i gniazda nie są
 /// otwierane wcale (samo otwarcie urządzenia potrafi mieć skutki uboczne). Potem jedno otwarcie
@@ -247,7 +342,13 @@ pub fn sha256_open(path: &str) -> std::result::Result<Hashed, String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
     let (f, m) = open_regular(path)?;
-    if m.len() > MAX_HASH_BYTES { return Ok(Hashed { size: m.len(), sha256: None, why: Some(tr!("plik większy niż limit 512 MiB", "file larger than the 512 MiB limit").into()) }); }
+    if m.len() > MAX_HASH_BYTES {
+        return Ok(Hashed {
+            size: m.len(),
+            sha256: None,
+            why: Some(tr!("plik większy niż limit 512 MiB", "file larger than the 512 MiB limit").into()),
+        });
+    }
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 16];
     let mut limited = f.take(MAX_HASH_BYTES + 1);
@@ -255,7 +356,20 @@ pub fn sha256_open(path: &str) -> std::result::Result<Hashed, String> {
     loop {
         match limited.read(&mut buf) {
             Ok(0) => break,
-            Ok(n) => { total += n as u64; if total > MAX_HASH_BYTES { return Ok(Hashed { size: total, sha256: None, why: Some(tr!("plik urósł ponad limit 512 MiB w trakcie czytania", "file grew beyond the 512 MiB limit while being read").into()) }); } h.update(&buf[..n]); }
+            Ok(n) => {
+                total += n as u64;
+                if total > MAX_HASH_BYTES {
+                    return Ok(Hashed {
+                        size: total,
+                        sha256: None,
+                        why: Some(
+                            tr!("plik urósł ponad limit 512 MiB w trakcie czytania", "file grew beyond the 512 MiB limit while being read")
+                                .into(),
+                        ),
+                    });
+                }
+                h.update(&buf[..n]);
+            }
             Err(e) => return Ok(Hashed { size: m.len(), sha256: None, why: Some(trf!("błąd odczytu: {e}", "read error: {e}")) }),
         }
     }
@@ -263,7 +377,9 @@ pub fn sha256_open(path: &str) -> std::result::Result<Hashed, String> {
 }
 
 /// Skrót pliku albo None; rozmiar podany przez wywołującego nie jest używany do decyzji.
-pub fn sha256_file(path: &str, _size: u64) -> Option<String> { sha256_open(path).ok().and_then(|h| h.sha256) }
+pub fn sha256_file(path: &str, _size: u64) -> Option<String> {
+    sha256_open(path).ok().and_then(|h| h.sha256)
+}
 
 #[cfg(target_os = "linux")]
 mod collect {
@@ -272,14 +388,23 @@ mod collect {
     use std::os::unix::fs::MetadataExt;
 
     /// Obraz hosta zebrany raz na skan: procesy i czas startu systemu.
-    pub struct Snapshot { procs: HashMap<u32, (String, u32)>, btime: Option<u64>, passwd: String }
+    pub struct Snapshot {
+        procs: HashMap<u32, (String, u32)>,
+        btime: Option<u64>,
+        passwd: String,
+    }
 
-    fn read(pid: u32, f: &str) -> Option<String> { fs::read_to_string(format!("/proc/{pid}/{f}")).ok() }
+    fn read(pid: u32, f: &str) -> Option<String> {
+        fs::read_to_string(format!("/proc/{pid}/{f}")).ok()
+    }
 
     fn proc_ref(pid: u32, name: &str) -> ProcRef {
-        ProcRef { pid, name: name.to_string(),
+        ProcRef {
+            pid,
+            name: name.to_string(),
             exe: fs::read_link(format!("/proc/{pid}/exe")).ok().map(|p| p.to_string_lossy().into_owned()),
-            cmdline: fs::read(format!("/proc/{pid}/cmdline")).ok().and_then(|c| cmdline(&c)) }
+            cmdline: fs::read(format!("/proc/{pid}/cmdline")).ok().and_then(|c| cmdline(&c)),
+        }
     }
 
     impl Snapshot {
@@ -288,23 +413,35 @@ mod collect {
             if let Ok(dir) = fs::read_dir("/proc") {
                 for e in dir.flatten() {
                     if let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) {
-                        if let Some((name, ppid, _, _)) = read(pid, "stat").as_deref().and_then(parse_stat) { procs.insert(pid, (name, ppid)); }
+                        if let Some((name, ppid, _, _)) = read(pid, "stat").as_deref().and_then(parse_stat) {
+                            procs.insert(pid, (name, ppid));
+                        }
                     }
                 }
             }
-            let btime = fs::read_to_string("/proc/stat").ok().and_then(|s| s.lines().find_map(|l| l.strip_prefix("btime ")).and_then(|v| v.trim().parse().ok()));
+            let btime = fs::read_to_string("/proc/stat")
+                .ok()
+                .and_then(|s| s.lines().find_map(|l| l.strip_prefix("btime ")).and_then(|v| v.trim().parse().ok()));
             Snapshot { procs, btime, passwd: fs::read_to_string("/etc/passwd").unwrap_or_default() }
         }
 
         pub fn host(&self) -> HostContext {
-            let os = fs::read_to_string("/etc/os-release").ok().and_then(|s| s.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=")).map(|v| v.trim_matches('"').to_string()));
+            let os = fs::read_to_string("/etc/os-release")
+                .ok()
+                .and_then(|s| s.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=")).map(|v| v.trim_matches('"').to_string()));
             let kernel = fs::read_to_string("/proc/sys/kernel/osrelease").ok().map(|s| s.trim().to_string());
             let status = read(std::process::id(), "status").unwrap_or_default();
             let (privileges, limited) = scanner_privileges(&status);
             let uid = status_field(&status, "Uid").and_then(|v| v.split_whitespace().next()?.parse::<u32>().ok());
-            HostContext { os, kernel, boot: self.btime.map(|b| rfc3339(b as i64)),
-                scanner_user: uid.map(|u| format!("{} (uid {u})", user_name(&self.passwd, u).unwrap_or_else(|| "?".into()))), system_drive: None,
-                scanner_privileges: Some(privileges), scanner_limited: limited }
+            HostContext {
+                os,
+                kernel,
+                boot: self.btime.map(|b| rfc3339(b as i64)),
+                scanner_user: uid.map(|u| format!("{} (uid {u})", user_name(&self.passwd, u).unwrap_or_else(|| "?".into()))),
+                system_drive: None,
+                scanner_privileges: Some(privileges),
+                scanner_limited: limited,
+            }
         }
 
         pub fn context(&self, pid: u32) -> ProcessContext {
@@ -314,7 +451,15 @@ mod collect {
                 c.ppid = Some(*ppid);
                 c.threads = Some(*threads);
                 c.started = self.btime.map(|b| rfc3339((b + start / USER_HZ) as i64));
-            } else { c.notes.push(tr!("brak /proc/<pid>/stat: rodzic, wątki i czas startu nieznane", "no /proc/<pid>/stat: parent, threads and start time unknown").into()); }
+            } else {
+                c.notes.push(
+                    tr!(
+                        "brak /proc/<pid>/stat: rodzic, wątki i czas startu nieznane",
+                        "no /proc/<pid>/stat: parent, threads and start time unknown"
+                    )
+                    .into(),
+                );
+            }
             c.cmdline = fs::read(format!("/proc/{pid}/cmdline")).ok().and_then(|x| cmdline(&x));
             c.cwd = fs::read_link(format!("/proc/{pid}/cwd")).ok().map(|p| p.to_string_lossy().into_owned());
 
@@ -323,26 +468,63 @@ mod collect {
                     // nazwa wg /etc/passwd skanera; proces w kontenerze może mieć własną bazę użytkowników
                     c.user = Some(format!("{} (uid {uid})", user_name(&self.passwd, uid).unwrap_or_else(|| "?".into())));
                 }
-                if let Some(t) = status_field(&st, "TracerPid").filter(|t| *t != "0") { c.flags.push((tr!("śledzony przez (ptrace)", "traced by (ptrace)").into(), format!("PID {t}"))); }
-                if let Some(v) = status_field(&st, "CapEff") { c.flags.push((tr!("uprawnienia efektywne (CapEff)", "effective capabilities (CapEff)").into(), v.to_string())); }
-                if let Some(v) = status_field(&st, "Seccomp") { c.flags.push(("seccomp".into(), match v { "0" => tr!("wyłączony", "disabled").into(), "1" => tr!("ścisły", "strict").into(), "2" => tr!("filtr", "filter").into(), x => x.to_string() })); }
-                if let Some(v) = status_field(&st, "NoNewPrivs") { c.flags.push(("no_new_privs".into(), v.to_string())); }
+                if let Some(t) = status_field(&st, "TracerPid").filter(|t| *t != "0") {
+                    c.flags.push((tr!("śledzony przez (ptrace)", "traced by (ptrace)").into(), format!("PID {t}")));
+                }
+                if let Some(v) = status_field(&st, "CapEff") {
+                    c.flags.push((tr!("uprawnienia efektywne (CapEff)", "effective capabilities (CapEff)").into(), v.to_string()));
+                }
+                if let Some(v) = status_field(&st, "Seccomp") {
+                    c.flags.push((
+                        "seccomp".into(),
+                        match v {
+                            "0" => tr!("wyłączony", "disabled").into(),
+                            "1" => tr!("ścisły", "strict").into(),
+                            "2" => tr!("filtr", "filter").into(),
+                            x => x.to_string(),
+                        },
+                    ));
+                }
+                if let Some(v) = status_field(&st, "NoNewPrivs") {
+                    c.flags.push(("no_new_privs".into(), v.to_string()));
+                }
             }
             if let Ok(root) = fs::read_link(format!("/proc/{pid}/root")) {
-                if root.as_os_str() != "/" { c.flags.push((tr!("katalog główny (chroot)", "root directory (chroot)").into(), root.to_string_lossy().into_owned())); }
+                if root.as_os_str() != "/" {
+                    c.flags.push((tr!("katalog główny (chroot)", "root directory (chroot)").into(), root.to_string_lossy().into_owned()));
+                }
             }
             match fs::read(format!("/proc/{pid}/environ")) {
-                Ok(env) => for (k, v) in loader_env(&env) { c.flags.push((trf!("zmienna {k}", "env {k}"), v)); },
-                Err(_) => c.notes.push(tr!("środowisko procesu niedostępne: zmienne LD_PRELOAD/LD_AUDIT niesprawdzone", "process environment inaccessible: LD_PRELOAD/LD_AUDIT variables not checked").into()),
+                Ok(env) => {
+                    for (k, v) in loader_env(&env) {
+                        c.flags.push((trf!("zmienna {k}", "env {k}"), v));
+                    }
+                }
+                Err(_) => c.notes.push(
+                    tr!(
+                        "środowisko procesu niedostępne: zmienne LD_PRELOAD/LD_AUDIT niesprawdzone",
+                        "process environment inaccessible: LD_PRELOAD/LD_AUDIT variables not checked"
+                    )
+                    .into(),
+                ),
             }
 
             // plik programu: przez /proc/<pid>/exe, czyli faktycznie uruchomiony plik, także usunięty
             let exe = format!("/proc/{pid}/exe");
             if let Ok(m) = fs::metadata(&exe) {
-                c.exe_file = Some(FileFacts { size: m.len(), modified: Some(rfc3339(m.mtime())),
+                c.exe_file = Some(FileFacts {
+                    size: m.len(),
+                    modified: Some(rfc3339(m.mtime())),
                     owner: Some(format!("{} (uid {})", user_name(&self.passwd, m.uid()).unwrap_or_else(|| "?".into()), m.uid())),
-                    mode: Some(format!("{:04o}", m.mode() & 0o7777)), sha256: sha256_file(&exe, m.len()) });
-            } else { c.notes.push(tr!("plik programu niedostępny: brak rozmiaru i skrótu SHA-256", "program file inaccessible: no size or SHA-256 hash").into()); }
+                    mode: Some(format!("{:04o}", m.mode() & 0o7777)),
+                    sha256: sha256_file(&exe, m.len()),
+                });
+            } else {
+                c.notes.push(
+                    tr!("plik programu niedostępny: brak rozmiaru i skrótu SHA-256", "program file inaccessible: no size or SHA-256 hash")
+                        .into(),
+                );
+            }
 
             // przodkowie i dzieci z obrazu hosta
             let mut cur = c.ppid;
@@ -353,28 +535,63 @@ mod collect {
             }
             let mut kids: Vec<(&u32, &(String, u32))> = self.procs.iter().filter(|(_, v)| v.1 == pid).collect();
             kids.sort_by_key(|k| *k.0);
-            if kids.len() > MAX_CHILDREN { c.notes.push(trf!("procesów potomnych: {}, pokazano {MAX_CHILDREN}", "child processes: {}, {MAX_CHILDREN} shown", kids.len())); }
+            if kids.len() > MAX_CHILDREN {
+                c.notes.push(trf!(
+                    "procesów potomnych: {}, pokazano {MAX_CHILDREN}",
+                    "child processes: {}, {MAX_CHILDREN} shown",
+                    kids.len()
+                ));
+            }
             c.children = kids.into_iter().take(MAX_CHILDREN).map(|(p, (n, _))| proc_ref(*p, n)).collect();
 
             // deskryptory i gniazda (tabele sieci z przestrzeni nazw badanego procesu)
             match fs::read_dir(format!("/proc/{pid}/fd")) {
                 Ok(dir) => {
-                    let mut fds: Vec<(u32, String)> = dir.flatten().filter_map(|e| Some((e.file_name().to_str()?.parse().ok()?, fs::read_link(e.path()).ok()?.to_string_lossy().into_owned()))).collect();
+                    let mut fds: Vec<(u32, String)> = dir
+                        .flatten()
+                        .filter_map(|e| {
+                            Some((e.file_name().to_str()?.parse().ok()?, fs::read_link(e.path()).ok()?.to_string_lossy().into_owned()))
+                        })
+                        .collect();
                     fds.sort();
                     c.files_total = fds.len() as u32;
                     let mut inet: HashMap<u64, Socket> = HashMap::new();
                     for proto in ["tcp", "tcp6", "udp", "udp6"] {
-                        if let Some(t) = read(pid, &format!("net/{proto}")) { inet.extend(parse_inet(&t, proto)); }
+                        if let Some(t) = read(pid, &format!("net/{proto}")) {
+                            inet.extend(parse_inet(&t, proto));
+                        }
                     }
-                    if let Some(t) = read(pid, "net/unix") { for (k, v) in parse_unix(&t) { inet.entry(k).or_insert(v); } }
+                    if let Some(t) = read(pid, "net/unix") {
+                        for (k, v) in parse_unix(&t) {
+                            inet.entry(k).or_insert(v);
+                        }
+                    }
                     for (fd, target) in fds {
                         let (kind, t, deleted, ino) = classify_fd(&target);
-                        if let Some(s) = ino.and_then(|i| inet.get(&i)) { if !c.sockets.contains(s) { c.sockets.push(s.clone()); } }
-                        if c.files.len() < MAX_FILES { c.files.push(OpenFile { fd, kind: kind.into(), target: t, deleted }); }
+                        if let Some(s) = ino.and_then(|i| inet.get(&i)) {
+                            if !c.sockets.contains(s) {
+                                c.sockets.push(s.clone());
+                            }
+                        }
+                        if c.files.len() < MAX_FILES {
+                            c.files.push(OpenFile { fd, kind: kind.into(), target: t, deleted });
+                        }
                     }
-                    if c.files_total as usize > MAX_FILES { c.notes.push(trf!("deskryptorów: {}, zapisano pierwsze {MAX_FILES}", "descriptors: {}, first {MAX_FILES} recorded", c.files_total)); }
+                    if c.files_total as usize > MAX_FILES {
+                        c.notes.push(trf!(
+                            "deskryptorów: {}, zapisano pierwsze {MAX_FILES}",
+                            "descriptors: {}, first {MAX_FILES} recorded",
+                            c.files_total
+                        ));
+                    }
                 }
-                Err(_) => c.notes.push(tr!("lista deskryptorów niedostępna: otwarte pliki i gniazda nieznane", "descriptor list inaccessible: open files and sockets unknown").into()),
+                Err(_) => c.notes.push(
+                    tr!(
+                        "lista deskryptorów niedostępna: otwarte pliki i gniazda nieznane",
+                        "descriptor list inaccessible: open files and sockets unknown"
+                    )
+                    .into(),
+                ),
             }
             c
         }
@@ -400,10 +617,19 @@ mod tests {
     fn thread_pc_and_modified_pages() {
         assert_eq!(syscall_pc("73 0x0 0x0 0x0 0x0 0x0 0x0 0xffffd2a0 0xffff9c1a4e2c"), Some(0xffff9c1a4e2c));
         assert_eq!(syscall_pc("-1 0x7ffc1000 0x7f00aabb"), Some(0x7f00aabb));
-        for bad in ["running", "", "73 0x0", "73 0x0 0x0 zz", "-1 0x0 0x0"] { assert_eq!(syscall_pc(bad), None, "{bad}"); }
+        for bad in ["running", "", "73 0x0", "73 0x0 0x0 zz", "-1 0x0 0x0"] {
+            assert_eq!(syscall_pc(bad), None, "{bad}");
+        }
         // wskaźnik stosu i adres instrukcji tylko dla wątku czekającego w wywołaniu systemowym
         assert_eq!(syscall_sp_pc("73 0x0 0x0 0x0 0x0 0x0 0x0 0xffffd2a0 0xffff9c1a4e2c"), Some((0xffffd2a0, 0xffff9c1a4e2c)));
-        for bad in ["running", "", "-1 0x7ffc1000 0x7f00aabb", "73 0x0 0x0 0x0 0x0 0x0 0x0 0x0 0xffff9c1a4e2c", "73 0x0 0x0 0x0 0x0 0x0 0x0 zz 0x1", "x 0x0 0x0 0x0 0x0 0x0 0x0 0x10 0x20"] {
+        for bad in [
+            "running",
+            "",
+            "-1 0x7ffc1000 0x7f00aabb",
+            "73 0x0 0x0 0x0 0x0 0x0 0x0 0x0 0xffff9c1a4e2c",
+            "73 0x0 0x0 0x0 0x0 0x0 0x0 zz 0x1",
+            "x 0x0 0x0 0x0 0x0 0x0 0x0 0x10 0x20",
+        ] {
             assert_eq!(syscall_sp_pc(bad), None, "{bad}");
         }
         let smaps = "55d0c3a02000-55d0c3a06000 r-xp 00002000 fd:01 1234 /usr/bin/cat\nSize:                 16 kB\nRss:                  16 kB\nAnonymous:             4 kB\nVmFlags: rd ex mr\n7f1000000000-7f1000010000 r-xp 00000000 fd:01 77 /usr/lib/libc.so.6\nSize:                 64 kB\nAnonymous:             0 kB\nAnonHugePages:         0 kB\n";
@@ -411,7 +637,10 @@ mod tests {
         // wątek jądra po fladze PF_KTHREAD; nazwa w nawiasach nie ma znaczenia, także gdy sama zawiera nawiasy
         assert!(is_kernel_thread("2 (kthreadd) S 0 0 0 0 -1 2129984 0 0 0 0 0 0 0 0 20 0 1 0 1 0 0"));
         assert!(is_kernel_thread("35 (kworker/3:0H-kblockd) I 2 0 0 0 -1 69238880 0 0 0 0"));
-        assert!(!is_kernel_thread("4242 ([kworker/0:1]) S 1 4242 4242 0 -1 4194560 120 0 0 0"), "proces udający wątek jądra jest skanowany");
+        assert!(
+            !is_kernel_thread("4242 ([kworker/0:1]) S 1 4242 4242 0 -1 4194560 120 0 0 0"),
+            "proces udający wątek jądra jest skanowany"
+        );
         assert!(!is_kernel_thread("77 (a) b) S 1 77 77 0 -1 4194304 1 0") && !is_kernel_thread("") && !is_kernel_thread("1 (x) S 1"));
         let m = smaps_anonymous(smaps);
         assert_eq!((m[&0x55d0c3a02000].anonymous, m[&0x7f1000000000].anonymous, m.len()), (4096, 0, 2));
@@ -440,7 +669,9 @@ mod tests {
             // potok nazwany bez piszącego: otwarcie nie może się zawiesić i nie daje skrótu
             let fifo = dir.join("fifo");
             let st = std::process::Command::new("mkfifo").arg(&fifo).status();
-            if matches!(st, Ok(s) if s.success()) { assert!(sha256_open(fifo.to_str().unwrap()).is_err()); }
+            if matches!(st, Ok(s) if s.success()) {
+                assert!(sha256_open(fifo.to_str().unwrap()).is_err());
+            }
             // urządzenie znakowe nie jest zwykłym plikiem
             assert!(sha256_open("/dev/zero").is_err());
         }
@@ -452,7 +683,10 @@ mod tests {
         assert_eq!(scanner_privileges("Uid:\t0\t0\t0\t0\nCapEff:\t000001ffffffffff\n"), ("root; CAP_SYS_PTRACE: tak".to_string(), false));
         // root w kontenerze bez CAP_SYS_PTRACE i zwykły użytkownik: uprawnienia niepełne
         assert_eq!(scanner_privileges("Uid:\t0\t0\t0\t0\nCapEff:\t00000000a80425fb\n"), ("root; CAP_SYS_PTRACE: nie".to_string(), true));
-        assert_eq!(scanner_privileges("Uid:\t1000\t1000\t1000\t1000\nCapEff:\t0000000000000000\n"), ("zwykły użytkownik (uid 1000); CAP_SYS_PTRACE: nie".to_string(), true));
+        assert_eq!(
+            scanner_privileges("Uid:\t1000\t1000\t1000\t1000\nCapEff:\t0000000000000000\n"),
+            ("zwykły użytkownik (uid 1000); CAP_SYS_PTRACE: nie".to_string(), true)
+        );
         assert!(scanner_privileges("").1);
     }
 
@@ -479,7 +713,15 @@ mod tests {
         let m = parse_inet(tcp, "tcp");
         assert_eq!(m.len(), 2, "wiersz bez i-węzła pominięty");
         assert_eq!(m[&111], Socket { proto: "tcp".into(), local: "0.0.0.0:22".into(), remote: None, state: Some("LISTEN".into()) });
-        assert_eq!(m[&222], Socket { proto: "tcp".into(), local: "10.0.0.10:54321".into(), remote: Some("192.168.7.50:443".into()), state: Some("ESTABLISHED".into()) });
+        assert_eq!(
+            m[&222],
+            Socket {
+                proto: "tcp".into(),
+                local: "10.0.0.10:54321".into(),
+                remote: Some("192.168.7.50:443".into()),
+                state: Some("ESTABLISHED".into())
+            }
+        );
         let ux = "Num       RefCount Protocol Flags    Type St Inode Path\n0000: 00000002 00000000 00010000 0001 01 333 /run/my sock\n0000: 00000002 00000000 00000000 0002 01 444\n";
         let u = parse_unix(ux);
         assert_eq!(u[&333].local, "/run/my sock");

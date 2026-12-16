@@ -19,6 +19,12 @@ ureq = { version = "3", features = ["json"] }
 libc = "0.2"
 url = "2"
 
+# Lints are errors in CI (clippy with -D warnings). The two exceptions are style limits that the scanner's
+# table-like code exceeds on purpose.
+[workspace.lints.clippy]
+too_many_arguments = "allow"
+type_complexity = "allow"
+
 [profile.release]
 lto = "thin"
 strip = true

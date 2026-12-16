@@ -4,7 +4,9 @@ use libfuzzer_sys::fuzz_target;
 use nanshe_live::pediff;
 
 fuzz_target!(|data: &[u8]| {
-    if data.len() < 16 { return; }
+    if data.len() < 16 {
+        return;
+    }
     let base = u64::from_le_bytes(data[..8].try_into().unwrap());
     let rva = u32::from_le_bytes(data[8..12].try_into().unwrap());
     let split = (u32::from_le_bytes(data[12..16].try_into().unwrap()) as usize) % (data.len() - 15) + 16;

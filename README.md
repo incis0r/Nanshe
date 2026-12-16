@@ -10,20 +10,22 @@ Polish version of this file: [README.pl.md](README.pl.md).
 
 ## What a result looks like
 
-A scan of 25 processes of a small Linux server with six planted in-memory techniques took **3.8 s**. The printout starts like this:
+A scan of 26 processes of a small Linux server with seven planted in-memory techniques took **1.3 s**. The printout starts like this:
 
 ```text
-nanshe 0.2.0 | host 7acaf18e872f | linux/aarch64 | 25 processes | 206 findings in 25 processes
+nanshe 0.2.0 | host 47082562955f | linux/aarch64 | 26 processes | 210 findings in 26 processes
 
 HIGH (2)
-[9626] python3  52 regions, 22 MiB
+[9716] python3  52 regions, 22 MiB
     X-PRIV,THR-PRIV,SHC    1 x 4 KiB             r-x  score  70  <anon> (reduced: jit:python)
-[9639] metrics-agent  16 regions, 1.9 MiB
+[9729] metrics-agent  16 regions, 1.9 MiB
     X-PRIV,THR-PRIV        1 x 4 KiB             r-x  score  70  <anon>
 
-SUSPICIOUS (3)
-[9620] 3  19 regions, 2.5 MiB
+SUSPICIOUS (4)
+[9710] 3  19 regions, 2.5 MiB
     MEMFD                  1 x 32 KiB            r-x  score  40  memfd:kworker
+[9736] telemetryd  18 regions, 10 MiB
+    THR-PRIV               1 x 12 KiB            rw-  score  40  <anon>
 ...
 TAGS
     MEMFD                  1 x 32 KiB            r-x  score  40  memfd:kworker
@@ -36,13 +38,14 @@ The report built from that scan opens with the processes to check first:
 
 | Priority | Process | Why |
 |---|---|---|
-| P1 | 9626 python3 | A characteristic is present that a just-in-time (JIT) runtime does not explain: THR-PRIV (thread running from memory not backed by a file). |
-| P1 | 9639 metrics-agent | A characteristic is present that a just-in-time (JIT) runtime does not explain: THR-PRIV (thread running from memory not backed by a file). |
-| P1 | 9620 3 | A characteristic is present that a just-in-time (JIT) runtime does not explain: MEMFD (code from a file that exists only in memory). |
-| P1 | 9631 sleep | The variable LD\_PRELOAD forces a library from a temporary directory (/tmp/libnss\_cache.so) into this program, and its code is mapped as executable. System programs do not load code from such directories. |
-| P2 | 9622 .cache-update | Findings of severity "suspicious" in a program started from outside system directories. |
+| P1 | 9716 python3 | A characteristic is present that a just-in-time (JIT) runtime does not explain: THR-PRIV (thread running from memory not backed by a file). |
+| P1 | 9729 metrics-agent | A characteristic is present that a just-in-time (JIT) runtime does not explain: THR-PRIV (thread running from memory not backed by a file). |
+| P1 | 9710 3 | A characteristic is present that a just-in-time (JIT) runtime does not explain: MEMFD (code from a file that exists only in memory). |
+| P1 | 9736 telemetryd | A characteristic is present that a just-in-time (JIT) runtime does not explain: THR-PRIV (thread running from memory not backed by a file). |
+| P1 | 9721 sleep | The variable LD\_PRELOAD forces a library from a temporary directory (/tmp/libnss\_cache.so) into this program, and its code is mapped as executable. System programs do not load code from such directories. |
+| P2 | 9712 .cache-update | Findings of severity "suspicious" in a program started from outside system directories. |
 
-This comes from the [case study](docs/case-study.md), which anyone can repeat with one script: the 5 planted techniques that execute code were detected, the variant that hides its code while asleep was missed, and none of the 19 ordinary processes was flagged. The first run of the study gave 6 false alarms and ranked one technique last; the study describes what was changed. The full report from this run: [Markdown](docs/examples/case-study/report.md), [PDF](docs/examples/case-study/report.pdf).
+This comes from the [case study](docs/case-study.md), which anyone can repeat with one script: the 6 planted techniques whose code some thread runs or waits in were detected (one of them keeps its code non-executable while it sleeps), the variant whose hidden code no thread points at was missed, and none of the 19 ordinary processes was flagged. Earlier runs of the study gave 6 false alarms, then 1, and ranked one technique last; the study describes what was changed. The full report from this run: [Markdown](docs/examples/case-study/report.md), [PDF](docs/examples/case-study/report.pdf).
 
 Other measured scan times: all 694 processes of a macOS workstation as root in 31 s (19 of them readable; the rest are protected by the system).
 

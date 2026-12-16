@@ -1,5 +1,5 @@
 #!/bin/sh
-# Case study: six well-known in-memory techniques reproduced with standard system tools (no Nanshe samples)
+# Case study: seven well-known in-memory techniques reproduced with standard system tools (no Nanshe samples)
 # next to ordinary services, then one scan of all processes, the report and the analyst's checks.
 # Runs in the Linux container and changes it (installs packages, starts services):
 #   scripts/dev.sh sh scripts/case-study.sh docs/examples/case-study
@@ -8,7 +8,7 @@ set -eu
 OUT="${1:?output directory}"; mkdir -p "$OUT"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >/dev/null
-apt-get install -y -qq --no-install-recommends nginx-light redis-server nodejs python3 procps postgresql openssh-server cron php-fpm >/dev/null 2>&1
+apt-get install -y -qq --no-install-recommends nginx-light redis-server nodejs python3 procps postgresql openssh-server cron php-fpm gdb >/dev/null 2>&1
 cargo build -q --release -p nanshe-cli
 N="${CARGO_TARGET_DIR:-target}/release/nanshe"
 PIDS="$OUT/pids.txt"; : > "$PIDS"
@@ -102,8 +102,45 @@ cc -O1 -o /usr/local/bin/metrics-agent /tmp/implant.c
 /usr/local/bin/metrics-agent &
 note planted sleeping-in-library $!
 
-# --- 5. evasion: the same code kept in memory that is not executable (an implant asleep with its code
-#        hidden). Nanshe looks at executable memory and thread stacks, so this is expected to be missed.
+# --- 7. sleeping implant that hides its code: a thread runs native code from anonymous memory, the code calls a
+#        library function (pause) and waits there; then the region loses the execute right and is overwritten
+#        with noise, as sleep obfuscation does. Only the chain of stack frames still leads to that memory.
+cat > /tmp/masked.c <<'EOF3'
+#include <pthread.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+static void *run(void *entry) { ((void (*)(void))entry)(); return 0; }
+int main(void) {
+#if defined(__x86_64__)
+    unsigned char code[] = {0x48,0x83,0xec,0x08, 0x48,0xb8,0,0,0,0,0,0,0,0, 0xff,0xd0, 0x48,0x83,0xc4,0x08, 0xc3};
+    int at = 6;
+#else
+    unsigned char code[] = {0xfd,0x7b,0xbf,0xa9, 0xfd,0x03,0x00,0x91, 0x90,0x00,0x00,0x58, 0x00,0x02,0x3f,0xd6,
+                            0xfd,0x7b,0xc1,0xa8, 0xc0,0x03,0x5f,0xd6, 0,0,0,0,0,0,0,0};
+    int at = 24;
+#endif
+    void *target = (void *)pause;
+    memcpy(code + at, &target, sizeof target);
+    unsigned char *p = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    memcpy(p + 512, code, sizeof code);
+    mprotect(p, 4096, PROT_READ | PROT_EXEC);
+    pthread_t t;
+    pthread_create(&t, 0, run, p + 512);
+    sleep(1);
+    mprotect(p, 4096, PROT_READ | PROT_WRITE);
+    for (int i = 0; i < 4096; i++) p[i] = (unsigned char)rand();
+    pause();
+    return 0;
+}
+EOF3
+cc -O1 -pthread -o /usr/local/bin/telemetryd /tmp/masked.c
+/usr/local/bin/telemetryd &
+note planted sleep-masked $!
+
+# --- 5. evasion: the same code kept in memory that is not executable, with no thread that ever ran it (a
+#        staged payload waiting to be started). Nothing points at it, so this is expected to be missed.
 python3 /tmp/sc.py sleep &
 note evasive hidden-code $!
 sleep 2
@@ -130,6 +167,8 @@ for p in scan["processes"]:
     sev = p.get("max_severity", "none")
     rows.append((pid, name, sev, tags))
     if order.get(sev, 0) >= 2: flagged.append(pid)
+def p_regions(pid):
+    return next(x for x in scan["processes"] if x["info"]["pid"] == pid).get("regions", [])
 def sh(cmd):
     r = subprocess.run(cmd, shell=True, capture_output=True, text=True)
     return (r.stdout + r.stderr).strip() or "(no output)"
@@ -143,6 +182,16 @@ with open(os.path.join(out, "verification.txt"), "w") as v:
                     "tr '\\0' '\\n' < /proc/%d/environ | grep -E '^LD_' " % pid,
                     "grep -E '^(TracerPid|PPid)' /proc/%d/status" % pid):
             v.write("$ %s\n%s\n" % (cmd, sh(cmd)))
+        # a thread whose stack leads to memory without a file: where is that address in the process map, and
+        # does an independent tool (the debugger) see the same chain of calls?
+        for a in sorted({f["addr"] for r in p_regions(pid) for f in r.get("findings", []) if f["tag"] == "THR-PRIV"}):
+            start = next((l.split("-")[0] for l in open("/proc/%d/maps" % pid)
+                          if int(l.split("-")[0], 16) <= a < int(l.split("-")[1].split()[0], 16)), "?")
+            cmd = "grep '^%s-' /proc/%d/maps" % (start, pid)
+            v.write("$ # the region holding the reported address %#x\n$ %s\n%s\n" % (a, cmd, sh(cmd)))
+            cmd = "gdb -p %d -batch -ex 'thread apply all bt 4' 2>/dev/null | grep -E '^Thread|^#'" % pid
+            v.write("$ %s\n%s\n" % (cmd, sh(cmd)))
+            break
         # a finding in code from a packaged file: is the file on disk the one the package installed?
         p = next(x for x in scan["processes"] if x["info"]["pid"] == pid)
         for path in sorted({r["region"].get("backing") or "" for r in p.get("regions", [])
@@ -174,4 +223,4 @@ with open(os.path.join(out, "summary.md"), "w") as s:
     s.write("- Machine: %s, %s CPU, kernel %s.\n" % (os.uname().machine, os.cpu_count(), os.uname().release))
 print(open(os.path.join(out, "summary.md")).read())
 EOF
-rm -f "$PIDS" /tmp/sc.py /tmp/libnss_cache.so /tmp/implant.c
+rm -f "$PIDS" /tmp/sc.py /tmp/libnss_cache.so /tmp/implant.c /tmp/masked.c

@@ -46,6 +46,7 @@ Celem jest nazwa gościa (wartość `guest=` argumentu `-name` QEMU, czyli nazwa
 | `--min info\|suspicious\|high` | próg wypisywania i kodu wyjścia (domyślnie `suspicious`) |
 | `--no-bytes` | bez podglądu bajtów w wyniku |
 | `--max-region-mib N` | limit odczytu jednego regionu (domyślnie 64) |
+| `--watch S`, `--interval S` | odczyt gościa powtarzany przez S sekund, co `--interval` sekund (domyślnie 2), z wynikiem będącym sumą znalezisk; zob. „Obserwacja: kilka próbek" w [dokumentacji wersji](dokumentacja-0.1.0.md). Jeszcze niezmierzone na gościu |
 
 Wynik ma ten sam format co skan na żywo; pole `source_type` każdego procesu ma wartość `vm`.
 

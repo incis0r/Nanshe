@@ -36,7 +36,10 @@ pub fn write_private(path: &std::path::Path, data: impl AsRef<[u8]>) -> std::io:
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create(true).truncate(true);
     #[cfg(unix)]
-    { use std::os::unix::fs::OpenOptionsExt; o.mode(0o600); }
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
     let mut f = o.open(path)?;
     #[cfg(unix)]
     {
@@ -57,22 +60,38 @@ pub mod lang {
     use std::sync::atomic::{AtomicU8, Ordering};
 
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    pub enum Lang { Pl, En }
+    pub enum Lang {
+        Pl,
+        En,
+    }
 
     impl Lang {
         pub fn parse(s: &str) -> Option<Lang> {
-            match s.trim().to_ascii_lowercase().as_str() { "pl" => Some(Lang::Pl), "en" => Some(Lang::En), _ => None }
+            match s.trim().to_ascii_lowercase().as_str() {
+                "pl" => Some(Lang::Pl),
+                "en" => Some(Lang::En),
+                _ => None,
+            }
         }
-        pub fn code(self) -> &'static str { match self { Lang::Pl => "pl", Lang::En => "en" } }
+        pub fn code(self) -> &'static str {
+            match self {
+                Lang::Pl => "pl",
+                Lang::En => "en",
+            }
+        }
     }
 
     static GLOBAL: AtomicU8 = AtomicU8::new(0);
     thread_local! { static LOCAL: Cell<Option<Lang>> = const { Cell::new(None) }; }
 
     /// Język całego programu (ustawiany raz, z wiersza poleceń).
-    pub fn set(l: Lang) { GLOBAL.store(l as u8, Ordering::Relaxed); }
+    pub fn set(l: Lang) {
+        GLOBAL.store(l as u8, Ordering::Relaxed);
+    }
     /// Język tylko dla bieżącego wątku; ma pierwszeństwo przed językiem programu. `None` cofa wybór.
-    pub fn set_thread(l: Option<Lang>) { LOCAL.with(|c| c.set(l)); }
+    pub fn set_thread(l: Option<Lang>) {
+        LOCAL.with(|c| c.set(l));
+    }
     pub fn get() -> Lang {
         LOCAL.with(|c| c.get()).unwrap_or(if GLOBAL.load(Ordering::Relaxed) == 1 { Lang::En } else { Lang::Pl })
     }
@@ -88,7 +107,12 @@ pub mod lang {
 /// Stały tekst w języku programu: `tr!("po polsku", "in English")`.
 #[macro_export]
 macro_rules! tr {
-    ($pl:expr, $en:expr) => { match $crate::lang::get() { $crate::lang::Lang::Pl => $pl, $crate::lang::Lang::En => $en } };
+    ($pl:expr, $en:expr) => {
+        match $crate::lang::get() {
+            $crate::lang::Lang::Pl => $pl,
+            $crate::lang::Lang::En => $en,
+        }
+    };
 }
 
 /// Tekst z parametrami w języku programu: `trf!("{} procesów", "{} processes", n)`.
@@ -107,25 +131,42 @@ impl Prot {
     pub const R: u8 = 1;
     pub const W: u8 = 2;
     pub const X: u8 = 4;
-    pub fn r(self) -> bool { self.0 & Self::R != 0 }
-    pub fn w(self) -> bool { self.0 & Self::W != 0 }
-    pub fn x(self) -> bool { self.0 & Self::X != 0 }
+    pub fn r(self) -> bool {
+        self.0 & Self::R != 0
+    }
+    pub fn w(self) -> bool {
+        self.0 & Self::W != 0
+    }
+    pub fn x(self) -> bool {
+        self.0 & Self::X != 0
+    }
     pub fn parse(s: &str) -> Option<Prot> {
         let b = s.as_bytes();
-        if b.len() < 3 { return None; }
+        if b.len() < 3 {
+            return None;
+        }
         let mut p = 0;
-        match b[0] { b'r' => p |= Self::R, b'-' => {}, _ => return None }
-        match b[1] { b'w' => p |= Self::W, b'-' => {}, _ => return None }
-        match b[2] { b'x' => p |= Self::X, b'-' => {}, _ => return None }
+        match b[0] {
+            b'r' => p |= Self::R,
+            b'-' => {}
+            _ => return None,
+        }
+        match b[1] {
+            b'w' => p |= Self::W,
+            b'-' => {}
+            _ => return None,
+        }
+        match b[2] {
+            b'x' => p |= Self::X,
+            b'-' => {}
+            _ => return None,
+        }
         Some(Prot(p))
     }
 }
 impl fmt::Display for Prot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}{}{}",
-            if self.r() { 'r' } else { '-' },
-            if self.w() { 'w' } else { '-' },
-            if self.x() { 'x' } else { '-' })
+        write!(f, "{}{}{}", if self.r() { 'r' } else { '-' }, if self.w() { 'w' } else { '-' }, if self.x() { 'x' } else { '-' })
     }
 }
 impl Serialize for Prot {
@@ -142,7 +183,15 @@ impl<'de> Deserialize<'de> for Prot {
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
-pub enum RegionKind { Private, Mapped, Image, Stack, Heap, Physical, Unknown }
+pub enum RegionKind {
+    Private,
+    Mapped,
+    Image,
+    Stack,
+    Heap,
+    Physical,
+    Unknown,
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Region {
@@ -159,8 +208,12 @@ pub struct Region {
     pub readable: bool,
 }
 impl Region {
-    pub fn is_x(&self) -> bool { self.prot.map(|p| p.x()).unwrap_or(false) }
-    pub fn is_w(&self) -> bool { self.prot.map(|p| p.w()).unwrap_or(false) }
+    pub fn is_x(&self) -> bool {
+        self.prot.map(|p| p.x()).unwrap_or(false)
+    }
+    pub fn is_w(&self) -> bool {
+        self.prot.map(|p| p.w()).unwrap_or(false)
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -186,37 +239,64 @@ pub struct SourceInfo {
 /// Linux: adres instrukcji, z której wątek wywołał jądro (dostępny tylko dla wątków
 /// czekających w wywołaniu systemowym).
 #[derive(Clone, Debug, PartialEq)]
-pub struct ThreadInfo { pub tid: u32, pub addr: u64 }
+pub struct ThreadInfo {
+    pub tid: u32,
+    pub addr: u64,
+}
 
 /// Rejestry wątku potrzebne do odwinięcia jego stosu (x86_64): adres instrukcji i 16 rejestrów
 /// ogólnych w numeracji procesora (0 rax, 1 rcx, 2 rdx, 3 rbx, 4 rsp, 5 rbp, 6 rsi, 7 rdi, 8-15).
 /// `known`: maska bitowa rejestrów, których wartość źródło faktycznie zna (odczyt z jądra gościa
 /// daje tylko część rejestrów); rsp musi być znany zawsze.
 #[derive(Clone, Debug, PartialEq)]
-pub struct ThreadRegs { pub tid: u32, pub rip: u64, pub gpr: [u64; 16], pub known: u16 }
+pub struct ThreadRegs {
+    pub tid: u32,
+    pub rip: u64,
+    pub gpr: [u64; 16],
+    pub known: u16,
+}
 
 /// Rejestry wątków procesu i liczba wątków, których rejestrów źródło nie umiało odczytać (np. odmowa
 /// dostępu albo stos jądrowy wątku wyrzucony z pamięci gościa).
 #[derive(Clone, Debug, PartialEq, Default)]
-pub struct ThreadSet { pub regs: Vec<ThreadRegs>, pub unread: u32 }
+pub struct ThreadSet {
+    pub regs: Vec<ThreadRegs>,
+    pub unread: u32,
+}
 
 /// Rejestry wątku arm64 potrzebne do przejścia łańcucha ramek stosu: adres instrukcji, rejestr powrotu,
 /// wskaźnik ramki i wskaźnik stosu. Wartości mogą nieść podpis wskaźnika w starszych bitach (arm64e).
 #[derive(Clone, Debug, PartialEq)]
-pub struct FrameRegs { pub tid: u32, pub pc: u64, pub lr: u64, pub fp: u64, pub sp: u64 }
+pub struct FrameRegs {
+    pub tid: u32,
+    pub pc: u64,
+    pub lr: u64,
+    pub fp: u64,
+    pub sp: u64,
+}
 
 /// Rejestry wątków procesu arm64 i liczba żyjących wątków, których rejestrów źródło nie umiało odczytać.
 #[derive(Clone, Debug, PartialEq, Default)]
-pub struct FrameSet { pub regs: Vec<FrameRegs>, pub unread: u32 }
+pub struct FrameSet {
+    pub regs: Vec<FrameRegs>,
+    pub unread: u32,
+}
 
 /// Rezerwacja przestrzeni adresowej (Windows: jedno wywołanie przydziału albo jedno mapowanie, czyli
 /// jeden opis regionu w jądrze). Kilka regionów o różnej ochronie może należeć do jednej rezerwacji.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Allocation { pub base: u64, pub size: u64 }
+pub struct Allocation {
+    pub base: u64,
+    pub size: u64,
+}
 
 /// Rezerwacja, do której należy region ze znaleziskiem: adres, rozmiar i liczba regionów mapy w jej zakresie.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
-pub struct AllocInfo { pub base: u64, pub size: u64, pub regions: u32 }
+pub struct AllocInfo {
+    pub base: u64,
+    pub size: u64,
+    pub regions: u32,
+}
 
 /// Ile stosów wątków procesu udało się zbadać (Windows x64, macOS arm64). Brak znalezisk znaczy coś tylko wtedy,
 /// gdy stosy faktycznie odwinięto do dna.
@@ -240,6 +320,9 @@ pub struct StackStats {
     pub search_only: bool,
     /// Stosy z adresem powrotu poza obrazami modułów (zgłoszone jako znaleziska).
     pub foreign: u32,
+    /// Stosy z adresem powrotu w obrazie modułu, przed którym nie ma instrukcji wywołania (Windows x64).
+    #[serde(skip_serializing_if = "is_zero", default)]
+    pub spoofed: u32,
     /// Stosy, których odwijanie porzucono, z podziałem na powody (stałe tokeny).
     pub abandoned: u32,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty", default)]
@@ -268,31 +351,52 @@ pub trait MemorySource {
     fn read_at(&self, addr: u64, buf: &mut [u8]) -> Result<usize>;
     /// Odczyt całego bufora albo nic: true tylko wtedy, gdy każdy bajt pochodzi z pamięci procesu. Źródła,
     /// które w `read_at` wypełniają zerami strony nieobecne w pamięci, muszą tę metodę zastąpić.
-    fn read_exact_at(&self, addr: u64, buf: &mut [u8]) -> bool { matches!(self.read_at(addr, buf), Ok(n) if n == buf.len()) }
+    fn read_exact_at(&self, addr: u64, buf: &mut [u8]) -> bool {
+        matches!(self.read_at(addr, buf), Ok(n) if n == buf.len())
+    }
     /// Wątki z adresami; pusta lista, gdy źródło ich nie udostępnia.
-    fn threads(&self) -> Vec<ThreadInfo> { Vec::new() }
+    fn threads(&self) -> Vec<ThreadInfo> {
+        Vec::new()
+    }
     /// Rejestry wątków odczytane bez wstrzymywania procesu; pusta lista, gdy źródło ich nie udostępnia.
     /// Wartości wątku, który właśnie działa, mogą być niespójne: odbiorca sprawdza je sam.
-    fn thread_regs(&self) -> ThreadSet { ThreadSet::default() }
+    fn thread_regs(&self) -> ThreadSet {
+        ThreadSet::default()
+    }
     /// Rejestry wątków odczytane bez wstrzymywania procesu (macOS arm64: komplet; Linux: tylko adres instrukcji
     /// i wskaźnik stosu wątków czekających w jądrze, pozostałe pola zerowe); pusty zbiór, gdy źródło ich nie
     /// udostępnia. Wartości wątku, który właśnie działa, mogą być niespójne: odbiorca sprawdza je sam.
-    fn thread_frames(&self) -> FrameSet { FrameSet::default() }
+    fn thread_frames(&self) -> FrameSet {
+        FrameSet::default()
+    }
     /// Rezerwacje przestrzeni adresowej posortowane po adresie; pusta lista, gdy źródło ich nie zna.
-    fn allocations(&self) -> Vec<Allocation> { Vec::new() }
+    fn allocations(&self) -> Vec<Allocation> {
+        Vec::new()
+    }
     /// Ile bajtów kodu z pliku zostało w tym regionie zmienionych w pamięci (strony, które przestały
     /// być współdzielone z plikiem) i adres pierwszej takiej strony, jeśli znany. None: źródło tego nie wie.
-    fn modified_code(&self, _r: &Region) -> Option<CodeChange> { None }
+    fn modified_code(&self, _r: &Region) -> Option<CodeChange> {
+        None
+    }
     /// Dowód z systemu operacyjnego, że proces ma prawo tworzyć kod w trakcie działania (stały token do
     /// raportu). None: backend takiego dowodu nie ma i decyduje lista dozwolonych programów.
-    fn jit_evidence(&self) -> Option<String> { None }
+    fn jit_evidence(&self) -> Option<String> {
+        None
+    }
 }
 
-fn is_zero(v: &u32) -> bool { *v == 0 }
+fn is_zero(v: &u32) -> bool {
+    *v == 0
+}
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 #[serde(rename_all = "lowercase")]
-pub enum Severity { None, Info, Suspicious, High }
+pub enum Severity {
+    None,
+    Info,
+    Suspicious,
+    High,
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Finding {
@@ -515,6 +619,122 @@ pub struct ScanResult {
     /// skróty SHA-256: pliki programów wszystkich procesów i pliki zmapowane w procesach ze znaleziskami
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub files: Vec<FileHash>,
+    /// obecne, gdy wynik łączy kilka próbek tej samej stacji (`--watch`)
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub sampling: Option<Sampling>,
+}
+
+/// Opis próbkowania: wynik jest sumą znalezisk z kilku skanów wykonanych w odstępach.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct Sampling {
+    /// liczba wykonanych próbek
+    pub samples: u32,
+    /// zadany odstęp między początkami próbek (s)
+    pub interval_s: u32,
+    /// czas od początku pierwszej do końca ostatniej próbki (s)
+    pub span_s: u32,
+    /// regiony ze znaleziskami: w ilu próbkach je widziano
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub regions: Vec<SeenRegion>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct SeenRegion {
+    pub pid: u32,
+    pub base: u64,
+    /// w ilu próbkach region miał znalezisko
+    pub seen: u32,
+    /// w ilu próbkach proces był zbadany
+    pub present: u32,
+    /// znaczniki widziane w innych próbkach, których nie ma w opisie regionu (opis pochodzi z jednej próbki)
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub other_tags: Vec<String>,
+}
+
+/// Najwyżej tyle próbek w jednym wyniku.
+pub const MAX_SAMPLES: usize = 1000;
+
+/// Łączy próbki tej samej stacji w jeden wynik: suma znalezisk. Kod, który jest wykonywalny tylko przez część
+/// czasu (ukrywany na czas uśpienia, rozpakowywany na chwilę), jest w wyniku, jeśli trafiła na niego choć jedna próbka.
+///
+/// Proces to para (PID, plik programu). Opis procesu (kontekst, mapa, stosy) pochodzi z jednej próbki: tej
+/// o najwyższej wadze i sumie punktów, przy remisie najpóźniejszej. Regiony ze znaleziskami z pozostałych próbek
+/// są dołączane według adresu początku; region widziany kilka razy jest opisany raz, próbką o najwyższej punktacji.
+/// Punktacja nie jest przeliczana ani sumowana między próbkami.
+pub fn merge_samples(mut samples: Vec<ScanResult>, interval_s: u32, span_s: u32) -> Option<ScanResult> {
+    samples.truncate(MAX_SAMPLES);
+    let count = samples.len() as u32;
+    let mut out = samples.pop()?;
+    type Key = (Option<u32>, Option<String>, Option<String>);
+    let key = |p: &ProcessReport| -> Key { (p.info.pid, p.info.exe.clone(), p.info.name.clone()) };
+    // kolejność procesów: jak w ostatniej próbce, potem procesy widziane tylko wcześniej (od najpóźniejszych)
+    let mut groups: Vec<(Key, Vec<ProcessReport>)> = out.processes.drain(..).map(|p| (key(&p), vec![p])).collect();
+    for mut sample in samples.into_iter().rev() {
+        out.partial |= sample.partial;
+        for f in sample.files.drain(..) {
+            if !out.files.contains(&f) {
+                out.files.push(f);
+            }
+        }
+        for p in sample.processes.drain(..) {
+            let k = key(&p);
+            match groups.iter().position(|(g, _)| *g == k) {
+                Some(i) => groups[i].1.push(p),
+                None => groups.push((k, vec![p])),
+            }
+        }
+    }
+    let mut seen = Vec::new();
+    for (_, mut reports) in groups {
+        // raporty stoją od najpóźniejszej próbki; opis procesu z próbki o najwyższej wadze, przy remisie najpóźniejszej
+        let present = reports.len() as u32;
+        let weight = |p: &ProcessReport| (p.max_severity, p.regions.iter().map(|r| r.score as u64).sum::<u64>());
+        let best = (0..reports.len()).rev().max_by_key(|&i| weight(&reports[i])).unwrap_or(0);
+        let mut base = reports.swap_remove(best);
+        let pid = base.info.pid.unwrap_or(0);
+        // (adres początku, liczba próbek ze znaleziskiem, znaczniki ze wszystkich próbek)
+        let mut tally: Vec<(u64, u32, Vec<String>)> = Vec::new();
+        let mut count = |r: &RegionReport| {
+            let i = match tally.iter().position(|t| t.0 == r.region.base) {
+                Some(i) => i,
+                None => {
+                    tally.push((r.region.base, 0, Vec::new()));
+                    tally.len() - 1
+                }
+            };
+            tally[i].1 += 1;
+            for f in &r.findings {
+                if !tally[i].2.contains(&f.tag) {
+                    tally[i].2.push(f.tag.clone());
+                }
+            }
+        };
+        base.regions.iter().filter(|r| !r.findings.is_empty()).for_each(&mut count);
+        for other in reports {
+            for r in other.regions.into_iter().filter(|r| !r.findings.is_empty()) {
+                count(&r);
+                match base.regions.iter().position(|x| x.region.base == r.region.base) {
+                    Some(j) if r.score > base.regions[j].score => base.regions[j] = r,
+                    Some(_) => {}
+                    None => base.regions.push(r),
+                }
+            }
+        }
+        for (at, n, tags) in tally {
+            let kept = base.regions.iter().find(|r| r.region.base == at);
+            let mut other_tags: Vec<String> =
+                tags.into_iter().filter(|t| !kept.is_some_and(|k| k.findings.iter().any(|f| f.tag == *t))).collect();
+            other_tags.sort();
+            seen.push(SeenRegion { pid, base: at, seen: n, present, other_tags });
+        }
+        base.regions.sort_by_key(|r| r.region.base);
+        base.max_severity = base.regions.iter().map(|r| r.severity).max().unwrap_or(Severity::None).max(base.max_severity);
+        out.processes.push(base);
+    }
+    let mut regions: Vec<SeenRegion> = seen;
+    regions.sort_by_key(|s| (s.pid, s.base));
+    out.sampling = Some(Sampling { samples: count, interval_s, span_s, regions });
+    Some(out)
 }
 
 impl ScanResult {
@@ -534,12 +754,154 @@ pub fn sha256_hex(data: &[u8]) -> String {
 pub fn hex(bytes: &[u8]) -> String {
     const T: &[u8; 16] = b"0123456789abcdef";
     let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes { s.push(T[(b >> 4) as usize] as char); s.push(T[(b & 15) as usize] as char); }
+    for b in bytes {
+        s.push(T[(b >> 4) as usize] as char);
+        s.push(T[(b & 15) as usize] as char);
+    }
     s
 }
 pub fn unhex(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 { return None; }
+    if !s.len().is_multiple_of(2) {
+        return None;
+    }
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
+}
+
+#[cfg(test)]
+mod sampling_tests {
+    use super::*;
+
+    fn region(base: u64, tags: &[&str], score: u32) -> RegionReport {
+        let prot = Prot::parse("r-x");
+        let finding = |tag: &&str| Finding {
+            id: format!("7:{base:x}:{tag}"),
+            detector: tag.to_lowercase(),
+            tag: tag.to_string(),
+            addr: base,
+            size: 4096,
+            prot,
+            entropy: None,
+            weight: 30,
+            reason: tag.to_string(),
+            bytes_hex: None,
+        };
+        RegionReport {
+            region: Region {
+                base,
+                size: 4096,
+                prot,
+                kind: RegionKind::Private,
+                backing: None,
+                backing_deleted: false,
+                label: None,
+                readable: true,
+            },
+            bytes_read: 4096,
+            truncated: false,
+            entropy_max: None,
+            entropy_mean: None,
+            zero_pages: 0,
+            score,
+            severity: if score >= 60 { Severity::High } else { Severity::Suspicious },
+            allowlisted: None,
+            allocation: None,
+            findings: tags.iter().map(finding).collect(),
+            heat: None,
+            profile: None,
+            strings: vec![],
+            sha256: None,
+        }
+    }
+    fn process(pid: u32, regions: Vec<RegionReport>) -> ProcessReport {
+        ProcessReport {
+            info: SourceInfo {
+                os: "linux".into(),
+                arch: "x86_64".into(),
+                pid: Some(pid),
+                name: Some("p".into()),
+                source_type: "live".into(),
+                exe: Some("/usr/bin/p".into()),
+                exe_deleted: false,
+                exe_verified: true,
+            },
+            regions_total: 10,
+            regions_unreadable: 0,
+            bytes_scanned: 1,
+            max_severity: regions.iter().map(|r| r.severity).max().unwrap_or(Severity::None),
+            error: None,
+            regions,
+            layout: None,
+            stacks: None,
+            context: None,
+        }
+    }
+    fn scan(ts: &str, processes: Vec<ProcessReport>) -> ScanResult {
+        ScanResult {
+            schema_version: SCHEMA_VERSION,
+            tool_version: "t".into(),
+            timestamp: ts.into(),
+            host: "h".into(),
+            heat_cell_bytes: 0,
+            partial: false,
+            processes,
+            lang: None,
+            host_info: None,
+            files: vec![],
+            sampling: None,
+        }
+    }
+
+    #[test]
+    fn samples_are_merged_into_the_union_of_findings_with_counts() {
+        // region 0x1000 jest wykonywalny tylko w próbkach 1 i 3 (kod ukrywany na czas uśpienia); 0x9000 pojawia się raz
+        let a = scan("1", vec![process(7, vec![region(0x1000, &["X-PRIV"], 30)]), process(8, vec![])]);
+        let b = scan("2", vec![process(7, vec![]), process(8, vec![])]);
+        let c = scan("3", vec![process(7, vec![region(0x1000, &["X-PRIV", "THR-PRIV"], 70), region(0x9000, &["RWX"], 30)])]);
+        let d = scan("4", vec![process(7, vec![region(0x9000, &["RWX", "ENT-X"], 50)]), process(9, vec![])]);
+        let m = merge_samples(vec![a, b, c, d.clone()], 2, 7).expect("wynik");
+        assert_eq!(m.timestamp, "4");
+        let s = m.sampling.as_ref().expect("opis próbkowania");
+        assert_eq!((s.samples, s.interval_s, s.span_s), (4, 2, 7));
+        // kolejność: procesy ostatniej próbki, potem widziane tylko wcześniej
+        assert_eq!(m.processes.iter().map(|p| p.info.pid.unwrap()).collect::<Vec<_>>(), vec![7, 9, 8]);
+        let p = &m.processes[0];
+        // opis procesu z próbki o najwyższej wadze (trzeciej); region 0x9000 w wersji o wyższej punktacji (czwartej)
+        assert_eq!(p.max_severity, Severity::High);
+        assert_eq!(p.regions.iter().map(|r| (r.region.base, r.score)).collect::<Vec<_>>(), vec![(0x1000, 70), (0x9000, 50)]);
+        assert_eq!(
+            s.regions,
+            vec![
+                SeenRegion { pid: 7, base: 0x1000, seen: 2, present: 4, other_tags: vec![] },
+                SeenRegion { pid: 7, base: 0x9000, seen: 2, present: 4, other_tags: vec![] },
+            ]
+        );
+        // jedna próbka: wynik bez zmian poza opisem próbkowania; brak próbek: brak wyniku
+        let one = merge_samples(vec![d.clone()], 2, 0).expect("wynik");
+        assert_eq!(one.processes, d.processes);
+        assert_eq!(merge_samples(vec![], 2, 0), None);
+    }
+
+    #[test]
+    fn tags_seen_only_in_other_samples_are_listed_and_scores_are_not_summed() {
+        let a = scan("1", vec![process(7, vec![region(0x1000, &["X-PRIV", "HDR"], 70)])]);
+        let b = scan("2", vec![process(7, vec![region(0x1000, &["X-PRIV", "ENT-X"], 50)])]);
+        let m = merge_samples(vec![a, b], 1, 1).expect("wynik");
+        let r = &m.processes[0].regions[0];
+        assert_eq!((r.score, r.findings.len()), (70, 2));
+        assert_eq!(
+            m.sampling.unwrap().regions,
+            vec![SeenRegion { pid: 7, base: 0x1000, seen: 2, present: 2, other_tags: vec!["ENT-X".into()] }]
+        );
+        // inny plik programu pod tym samym PID to inny proces
+        let mut other = process(7, vec![region(0x1000, &["RWX"], 30)]);
+        other.info.exe = Some("/tmp/x".into());
+        let m = merge_samples(vec![scan("1", vec![other]), scan("2", vec![process(7, vec![])])], 1, 1).expect("wynik");
+        assert_eq!(m.processes.len(), 2);
+        // wynik częściowy w którejkolwiek próbce czyni całość częściową
+        let mut part = scan("1", vec![]);
+        part.partial = true;
+        assert!(merge_samples(vec![part, scan("2", vec![])], 1, 1).unwrap().partial);
+    }
 }
 
 #[cfg(test)]
@@ -630,8 +992,19 @@ pub struct MappedRegion {
 }
 impl From<Region> for MappedRegion {
     fn from(r: Region) -> Self {
-        Self { base: format!("0x{:016x}", r.base), size: r.size.to_string(), prot: r.prot,
-            kind: r.kind, backing: r.backing, backing_deleted: r.backing_deleted,
-            label: r.label, file_offset: None, file_id: None, sharing: None, rss: None, pss: None }
+        Self {
+            base: format!("0x{:016x}", r.base),
+            size: r.size.to_string(),
+            prot: r.prot,
+            kind: r.kind,
+            backing: r.backing,
+            backing_deleted: r.backing_deleted,
+            label: r.label,
+            file_offset: None,
+            file_id: None,
+            sharing: None,
+            rss: None,
+            pss: None,
+        }
     }
 }

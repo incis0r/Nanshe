@@ -6,3 +6,6 @@ license.workspace = true
 
 [dependencies]
 nanshe-core = { path = "../nanshe-core" }
+
+[lints]
+workspace = true

@@ -117,6 +117,7 @@ The printed summary lists processes from the highest severity down, puts regions
 | `ENT-X` | 20/30 | high entropy in an executable region |
 | `HDR` | 40 | PE header (`MZ` + `PE\0\0`, non-zero Machine field, 1-96 sections) in a region not backed by a file: at the start of a page in any region, and in executable regions also at any offset |
 | `THR-PRIV` | 40 | the thread start address lies in memory not backed by a file; or (x64) the thread waits in the kernel and its call stack returns to memory not backed by a file (see "Thread call stacks") |
+| `STK-SPOOF` | 30 | (x64) a thread waits in the kernel and its call stack holds a return address into a module image with no call instruction before it: a frame that no call created (see "Thread call stacks") |
 | `IMG-MOD` | 10/40 | pages of an executable, non-writable module image are no longer shared with the file (copy on write); 40 for `amsi.dll` and `wldp.dll`, 10 for the rest |
 | `SHC` | 40/20/10 | code patterns typical of shellcode in executable memory that does not come from a file on disk (anonymous memory, `memfd`): finding its own address, a direct system call, the prologue of known loader stages, on Windows also reading the PEB, a function-name hashing loop and a copy of the kernel entry outside `ntdll`, also in the indirect form (call number set, then a jump through a register or memory to the `syscall` instruction inside `ntdll`). 40 for two classes or one strong class, 20 for a single weaker class (below the threshold on its own), 10 for a lone kernel-entry copy in a Chromium-based browser (its sandbox does that). Not reduced for JIT runtimes |
 
@@ -135,12 +136,14 @@ The thread start address is not enough when code takes over an existing thread o
 | a module image (the whole stack) | nothing |
 | executable memory not backed by a file | `THR-PRIV` 40; nothing in a process with a recognised JIT runtime, because that is what an ordinary managed-code thread looks like |
 | non-executable memory not backed by a file | `THR-PRIV` 40, also in a process with JIT: this is what code hidden while sleeping looks like |
+| a module image, at an address that no call instruction precedes | `STK-SPOOF` 30, priority P2: a frame placed by hand |
 
 How it works and what it does not do:
 
 - Registers come from `GetThreadContext` without suspending the thread; the process is neither stopped nor changed. Only threads standing right after a `syscall` instruction in a module image count, and only when the instruction address and the stack pointer are the same before and after unwinding.
 - Unwinding uses the exception tables (`.pdata`) read from the memory of the process and ends at the first frame outside the images. Frames beyond it are not evaluated.
 - A doubtful result is dropped: no table, an unknown unwind-info version, a failed read, an address inside the thread's own stack region.
+- Every return address popped from the stack that lies in a module image must directly follow a call instruction (`call rel32` or an indirect `call`), because that is the only way an ordinary call leaves it there. An address that does not is reported as `STK-SPOOF` and unwinding of that thread ends. Exception and APC frames resume code at any instruction and are not checked; when the bytes before the address cannot be read, nothing is concluded. The finding text shows the address and the eight bytes before it.
 - The same check runs on a process dump (registers from the `ThreadList` stream of a minidump) and when reading a guest from the hypervisor (registers from the kernel, see `docs/hypervisor.md`).
 
 **Coverage.** No finding means something only when the stacks were actually walked, so the result states it for every process (field `stacks`) and the report shows it in the header and in the process description ("Thread stacks"):
@@ -152,13 +155,16 @@ How it works and what it does not do:
 | `waiting` | threads waiting in a kernel call (only these are unwound) |
 | `complete` | stacks unwound to the bottom (the zero return address of the first function of the thread), every frame in a module image |
 | `foreign` | stacks with a return address outside module images |
+| `spoofed` | stacks holding a return address into a module image that no call instruction precedes (present only when not zero) |
 | `abandoned` | stacks given up, with the reason: `no-table`, `table-read`, `unwind-info-read`, `unwind-info`, `stack-read`, `stack-bounds`, `frame-limit`, `register-unknown`, `moved`, `own-stack`, `outside-map`, `thread-limit` |
 
 Measurement on the test host (2026-11-25, live scan, 229 processes, 35 s): registers of 1817 threads read, 408 not read; 1815 threads waiting, 1773 stacks unwound to the bottom, 42 returning outside modules (all into executable memory of processes with a recognised JIT runtime, so no report), none abandoned. No report outside the samples. This is one measurement on one host.
 
 The cause of the 408 unread threads (established 2026-11-27 by a separate read on two hosts): they were threads that had already exited, whose objects exist as long as some program holds their handle (430 of 431 threads with a read error on the first host, 193 of 193 on the second; most of them in service processes). Such a thread has no stack to examine, so the counter no longer includes it. The same scan after the change (228 processes, 39 s): 1857 threads read, 1 not read (`LsaIso.exe`, a process isolated by the system), 1855 waiting, 1813 stacks unwound to the bottom, 42 returning outside modules, none abandoned.
 
-Limitations: a spoofed stack (planted frames that return to module images) bypasses this check; code injected into a process with JIT that returns to executable memory does not differ from the runtime's own code; threads running at the moment of the scan, 32-bit processes and Linux are not covered. On macOS (Apple Silicon) stacks are examined by a different method, along the chain of frames ([macos.md](macos.md)).
+Measurement of `STK-SPOOF` on the test host (2026-12-15, live scan, 241 processes, 15 s with parallel scanning): 2095 threads waiting, 2068 stacks unwound to the bottom, 25 returning outside modules, 1 with a return address that no call precedes, 1 abandoned. The one hit is in an anti-analysis library of a third-party program (the return address is one byte past a `call`, a known obfuscation trick); no hit in system processes. Hence the weight at the "suspicious" threshold and priority P2 with the first step "establish whose module it is". One measurement on one host.
+
+Limitations: a carefully spoofed stack (planted frames whose every return address follows a call instruction in a module image) bypasses this check, only the simple form is caught; code injected into a process with JIT that returns to executable memory does not differ from the runtime's own code; threads running at the moment of the scan, 32-bit processes and Linux are not covered. On macOS (Apple Silicon) stacks are examined by a different method, along the chain of frames ([macos.md](macos.md)).
 
 ### Reservation of a region with a finding
 
@@ -201,6 +207,30 @@ Limitations of this reduction:
 - Code injected into a legitimate .NET process inherits the reduction. A private RWX region with low entropy then drops from 60 to 20 points ("info") and disappears from the default view; with high entropy (30 points) or with an image header (60) it stays visible. `--min info` shows everything.
 - The owner of the program file is checked, not the whole DACL: a file owned by Administrators but writable by everyone will pass the condition. The digital signature is not verified.
 - Programs outside the system directories (for example Electron in the user profile) do not get the reduction, so they remain in the result.
+
+## Case study: in-memory techniques on a workstation
+
+`scripts/case-study-windows.ps1` reproduces, with Windows PowerShell and platform invocation of the Win32 memory calls, the in-memory techniques Nanshe looks for. Each technique is planted in its own child process, next to the real processes of the machine, and then every process is scanned once:
+
+```powershell
+.\case-study-windows.ps1 -Nanshe C:\path\to\nanshe.exe -OutDir C:\path\to\out
+```
+
+The payloads are harmless: every thread is created suspended and never runs, and the copied system binary only waits. Each child records the base address of the region it allocated, so the result is checked against the exact region that was planted and not against the process as a whole; the planted processes are killed and the copied binary removed on exit, even when the scan itself fails.
+
+| # | Technique | How it is reproduced | Findings | Severity, score | ATT&CK |
+|---|---|---|---|---|---|
+| 1 | Shellcode staged in private memory | 16 KiB committed read-write, filled with a read of the PEB and a syscall stub, then turned read-execute, with a suspended thread starting inside it | `SHC`, `THR-PRIV`, `X-PRIV` | high, 90 | T1055, T1620 |
+| 2 | A module header mapped by hand | a PE header (`MZ`, `PE\0\0`, a machine type and four sections) on high-entropy bytes, then turned read-execute | `HDR`, `ENT-X`, `X-PRIV` | high, 60 | T1620, T1027 |
+| 3 | Writable and executable at once | 16 KiB committed read-write-execute and filled with code | `RWX`, `X-PRIV` | info, 20 | T1055 |
+| 4 | A module image run from a temporary directory | a system binary copied to `%TEMP%` and started (it only waits) | `X-TMP` on both of its code regions | suspicious, 30 | T1036 |
+| 5 | Evasion: hidden code that nothing points at | the same patterned bytes left writable and never made executable | none (missed) | - | - |
+
+One run (2026-12-15, Windows 11 x86_64, 250 processes, one scan of every process, 11.8 s, partial result): the four techniques that place or run code were all found, and the evasive variant was missed, as the design intends, because Nanshe reads executable memory.
+
+The host of a planted region matters more than expected. Windows PowerShell carries `clr.dll`, so every planted region is marked `jit:dotnet` and the just-in-time allowance applies to it. For a region that is only writable and executable the allowance lowers the score from 60 to 20, which puts a genuine plant below the default threshold, while the regions whose evidence is a shellcode pattern, a thread start address or a header in memory still reach high severity. The same shapes planted in a plain program reach 60 to 90 points in the end-to-end suite on the same machine (`rwx` 90, `pe` 70, `shc` 70). Each PowerShell host also carries about 35 flagged regions of its own from the .NET compiler, reduced by the same allowance. Staging a plain writable-and-executable region inside a runtime that is on the allowlist is therefore the cheapest way to make it quiet, and `--min info` or `--regions` is what brings it back into view.
+
+Among the 245 processes that were not planted, 10 reached suspicious or high: four Microsoft Teams processes, five processes of one third-party desktop assistant and one `PhoneExperienceHost`. One of the assistant's processes carried `STK-SPOOF`, a return address on a thread stack with no call instruction in front of it. None of the 10 was verified by hand, so they are counted as results a triager would open, not as confirmed false positives. As in the macOS case study the background is a real machine, so the run is not reproducible process for process and the raw files are not committed.
 
 ## Known limitations and blind spots
 

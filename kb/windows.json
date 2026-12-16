@@ -46,6 +46,17 @@
     "T1055 Process Injection"
    ],
    "tech": "Wykonywalny region typu MEM_IMAGE (sekcja SEC_IMAGE) z pliku w \\AppData\\Local\\Temp, \\AppData\\LocalLow\\Temp, \\Windows\\Temp, \\Users\\Public albo \\$Recycle.Bin."
+  },
+  "STK-SPOOF": {
+   "name": "adres powrotu bez wywołania",
+   "en": "a return address inside a module from a file with no call instruction before it (Windows x64): a frame that no call created, as in return address spoofing; anti-analysis protection in legitimate programs also produces it",
+   "meaning": "Wątek czeka w jądrze systemu, a na jego stosie wywołań jest adres powrotu do zwykłego modułu z pliku, przed którym nie ma instrukcji wywołania. Zwykłe wywołanie funkcji zawsze zostawia adres tuż za sobą, więc tej ramki nie utworzył sam program w zwykły sposób.",
+   "why": "Narzędzia ukrywające, skąd naprawdę przyszło wywołanie, podstawiają na stosie adresy z legalnych bibliotek, żeby stos wyglądał zwyczajnie dla narzędzi ochrony. Najprostsza postać takiej podróbki używa adresu, który nie stoi za wywołaniem. Tak samo wyglądają jednak sztuczki zabezpieczeń przed analizą w legalnych programach (pomiar: jedna taka biblioteka na 241 procesów stacji testowej), dlatego ważne jest, czyj to moduł.",
+   "attack": [
+    "T1036 Masquerading",
+    "T1055 Process Injection"
+   ],
+   "tech": "Stos wątku czekającego w wywołaniu jądra jest odwijany po tablicach wyjątków modułów (x64). Każdy adres powrotu zdjęty ze stosu, który leży w obrazie modułu, musi stać tuż za instrukcją wywołania (call rel32 albo call pośredni); ramki wyjątków i APC nie są sprawdzane. Podróbki, w których każdy adres dobrano tak, żeby stał za wywołaniem, nie są wykrywane."
   }
  },
  "combos": [
@@ -238,6 +249,18 @@
     "do": "Wydobądź kod bez pliku narzędziem pe-sieve z włączonym wykrywaniem shellcode'u",
     "cmd": "pe-sieve64.exe /pid {pid} /shellc 1",
     "look": "Przeczytaj podsumowanie na końcu: wiersz Implanted podaje liczbę wstawionych fragmentów; gdy jest większa od zera, pod nim pojawia się wiersz Implanted shc z liczbą regionów uznanych za wstawiony kod. Zero niczego nie przesądza, bo narzędzie stosuje własne wzorce. Wartość większa od zera potwierdza znalezisko niezależnie: narzędzie zapisuje wtedy regiony jako pliki .shc w katalogu process_{pid}; zachowaj ten katalog, policz skróty SHA256 plików i przekaż je do analizy. W procesach przeglądarek opartych na Chromium narzędzie może wskazać te same regiony piaskownicy co skaner."
+   }
+  ],
+  "STK-SPOOF": [
+   {
+    "do": "Ustal, czyj to moduł: sprawdź podpis cyfrowy i skrót pliku, wstawiając w miejsce FILE ścieżkę pliku z tabeli regionu pamięci",
+    "cmd": "Get-AuthenticodeSignature 'FILE' | Format-List Status,SignerCertificate ; Get-FileHash 'FILE'",
+    "look": "Moduł zabezpieczenia przed analizą, ochrony licencji albo ochrony przed oszustwami w grach, z ważnym podpisem producenta programu, to przypadek łagodny: takie biblioteki celowo psują zwykły układ stosu. Niepokoić powinien adres w bibliotece systemowej (ntdll.dll, kernel32.dll, kernelbase.dll) albo w module, który nie ma nic wspólnego z funkcją czekania."
+   },
+   {
+    "do": "Obejrzyj stos tego wątku w System Informer: proces {pid}, zakładka Threads, dwukrotne kliknięcie wątku o numerze ze znaleziska",
+    "cmd": "",
+    "look": "Porównaj ramkę z adresem ze znaleziska z sąsiednimi. W zwykłym stosie każda ramka to funkcja, która wywołała poprzednią. Jeśli adres wskazuje środek niezwiązanej funkcji, a ramki pod nim nie układają się w sensowny ciąg wywołań, stos został sfabrykowany: zrób zrzut procesu i szukaj w nim kodu w pamięci bez pliku."
    }
   ]
  },

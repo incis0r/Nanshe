@@ -109,6 +109,24 @@ if grep -n -F -e ą -e ć -e ę -e ł -e ń -e ó -e ś -e ź -e ż "$OUT/rep.en
 [ "$(head -c 5 "$OUT/rep.pdf")" = "%PDF-" ] || res=FAIL
 [ $res = OK ] || fail=1
 echo "raport md+pdf (pl, en): $res"
+# Biblioteka wymuszona zmienną DYLD_INSERT_LIBRARIES z katalogu tymczasowego: zmienna trafia do kontekstu procesu,
+# kod biblioteki daje X-TMP, a raport nadaje najwyższy priorytet. Ścieżka w zmiennej idzie przez dowiązanie /tmp.
+DY="/private/tmp/ns-dyld-$$"; mkdir -p "$DY" && printf 'int ns_hook(void){return 7;}\n' > "$DY/h.c"
+if cc -dynamiclib -o "$DY/libhook.dylib" "$DY/h.c" 2>/dev/null; then
+  DYLD_INSERT_LIBRARIES="/tmp/ns-dyld-$$/libhook.dylib" "$S" clean 30 > /dev/null 2>&1 & spid=$!; sleep 0.7
+  "$N" scan --pid "$spid" --json "$OUT/dyld.json" > /dev/null 2> "$OUT/dyld.txt"; rc=$?
+  { kill "$spid"; wait "$spid"; } 2>/dev/null
+  "$N" report "$OUT/dyld.json" --no-llm --md "$OUT/dyld.md" --pdf "$OUT/dyld.pdf" 2>/dev/null
+  res=OK
+  [ "$rc" = 1 ] || res=FAIL
+  grep -q 'DYLD_INSERT_LIBRARIES' "$OUT/dyld.json" && grep -q '"tag": "X-TMP"' "$OUT/dyld.json" || res=FAIL
+  grep -q "^| P1 | $spid .*DYLD" "$OUT/dyld.md" || res=FAIL
+  [ $res = OK ] || fail=1
+  echo "dyld-insert $res kod=$rc (oczek. 1, X-TMP, zmienna w kontekście, P1 w raporcie)"
+else
+  echo "dyld-insert POMINIĘTY: brak kompilatora cc"
+fi
+rm -rf "$DY"
 # skan wszystkich procesów: kończy się, a procesy niedostępne są policzone, nie pominięte
 "$N" scan --all --no-hashes --json "$OUT/all.json" > /dev/null 2> "$OUT/all.txt"; rc=$?
 res=OK; { [ $rc = 0 ] || [ $rc = 1 ] || [ $rc = 3 ]; } && grep -q '"processes"' "$OUT/all.json" || { res=FAIL; fail=1; }

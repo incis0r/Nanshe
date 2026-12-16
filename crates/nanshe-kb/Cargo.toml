@@ -8,3 +8,6 @@ license.workspace = true
 nanshe-core = { path = "../nanshe-core" }
 serde.workspace = true
 serde_json.workspace = true
+
+[lints]
+workspace = true

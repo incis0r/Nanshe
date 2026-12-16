@@ -16,7 +16,9 @@ fn parse_line(line: &str) -> Option<Region> {
     let (a, b) = range.split_once('-')?;
     let base = u64::from_str_radix(a, 16).ok()?;
     let end = u64::from_str_radix(b, 16).ok()?;
-    if end <= base { return None; }
+    if end <= base {
+        return None;
+    }
     let prot = Prot::parse(perms)?;
 
     let (path, deleted) = match path.strip_suffix(" (deleted)") {
@@ -91,24 +93,39 @@ pub fn parse_smaps(s: &str) -> Vec<nanshe_core::MappedRegion> {
     let mut out: Vec<nanshe_core::MappedRegion> = Vec::new();
     for line in s.lines() {
         if let Some(r) = parse_line(line) {
-            if out.len() >= MAX_REGIONS { break; }
+            if out.len() >= MAX_REGIONS {
+                break;
+            }
             let mut mapped: nanshe_core::MappedRegion = r.into();
             if let Some((fields, _)) = header_fields(line) {
                 mapped.file_offset = u64::from_str_radix(fields[2], 16).ok().map(|v| format!("0x{v:x}"));
-                if fields[4] != "0" { mapped.file_id = Some(format!("{}:{}", fields[3], fields[4])); }
+                if fields[4] != "0" {
+                    mapped.file_id = Some(format!("{}:{}", fields[3], fields[4]));
+                }
                 mapped.sharing = fields[1].as_bytes().get(3).and_then(|v| match v {
-                    b'p' => Some("private/COW".into()), b's' => Some("shared".into()), _ => None,
+                    b'p' => Some("private/COW".into()),
+                    b's' => Some("shared".into()),
+                    _ => None,
                 });
             }
             out.push(mapped);
         } else if let Some(r) = out.last_mut() {
             let mut fields = line.split_whitespace();
             let key = fields.next().unwrap_or("");
-            if key != "Rss:" && key != "Pss:" { continue; }
-            let bytes = fields.next().and_then(|v| v.parse::<u64>().ok())
+            if key != "Rss:" && key != "Pss:" {
+                continue;
+            }
+            let bytes = fields
+                .next()
+                .and_then(|v| v.parse::<u64>().ok())
                 .filter(|_| fields.next() == Some("kB"))
-                .and_then(|v| v.checked_mul(1024)).map(|v| v.to_string());
-            if key == "Rss:" { r.rss = bytes; } else { r.pss = bytes; }
+                .and_then(|v| v.checked_mul(1024))
+                .map(|v| v.to_string());
+            if key == "Rss:" {
+                r.rss = bytes;
+            } else {
+                r.pss = bytes;
+            }
         }
     }
     out
@@ -118,7 +135,9 @@ pub fn parse_smaps(s: &str) -> Vec<nanshe_core::MappedRegion> {
 mod smaps_tests {
     #[test]
     fn counters_are_per_mapping_and_missing_is_unknown() {
-        let r = super::parse_smaps("1000-2000 r-xp 0000 00:00 1 /a lib.so (deleted)\nRss: 3 kB\nPss: 2 kB\n2000-3000 rw-p 0000 00:00 0\nRss: invalid kB\n");
+        let r = super::parse_smaps(
+            "1000-2000 r-xp 0000 00:00 1 /a lib.so (deleted)\nRss: 3 kB\nPss: 2 kB\n2000-3000 rw-p 0000 00:00 0\nRss: invalid kB\n",
+        );
         assert_eq!(r.len(), 2);
         assert_eq!(r[0].file_offset.as_deref(), Some("0x0"));
         assert_eq!(r[0].file_id.as_deref(), Some("00:00:1"));
@@ -136,7 +155,9 @@ fn header_fields(mut line: &str) -> Option<([&str; 5], &str)> {
     let mut fields = [""; 5];
     for field in &mut fields {
         line = line.trim_start_matches(char::is_whitespace);
-        if line.is_empty() { return None; }
+        if line.is_empty() {
+            return None;
+        }
         let end = line.find(char::is_whitespace).unwrap_or(line.len());
         *field = &line[..end];
         line = &line[end..];
@@ -145,4 +166,6 @@ fn header_fields(mut line: &str) -> Option<([&str; 5], &str)> {
 }
 
 /// maps bez liczników zachowuje offset i tożsamość pliku tak samo jak smaps.
-pub fn mapped_regions(s: &str) -> Vec<nanshe_core::MappedRegion> { parse_smaps(s) }
+pub fn mapped_regions(s: &str) -> Vec<nanshe_core::MappedRegion> {
+    parse_smaps(s)
+}

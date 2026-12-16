@@ -26,3 +26,6 @@ nanshe-llm = { path = "../nanshe-llm", optional = true }
 nanshe-vm = { path = "../nanshe-vm", optional = true }
 clap.workspace = true
 serde_json.workspace = true
+
+[lints]
+workspace = true

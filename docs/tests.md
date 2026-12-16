@@ -18,8 +18,8 @@ Exit code of the e2e scripts: 0 when everything matches, 1 when anything deviate
 
 | Layer | Result |
 |---|---|
-| Unit tests | 181 pass (analyze 38, core 4, dump 9, kb 11, live 21, llm 40, report 39, vm 19) |
-| macOS (arm64, native) | 187 unit tests (11 of them for the macOS backend, which run only there) and `scripts/e2e-macos.sh`: 13 samples and 7 groups of additional assertions; see [macos.md](macos.md) |
+| Unit tests | 189 pass (analyze 42, core 6, dump 9, kb 11, live 21, llm 40, report 40, vm 19, cli 1) |
+| macOS (arm64, native) | 196 unit tests (12 of them for the macOS backend, which run only there) and `scripts/e2e-macos.sh`: 13 samples and 7 groups of additional assertions; see [macos.md](macos.md) |
 | Hypervisor read (`nanshe vm`) | one live run against a Windows Server 2025 guest on KVM (see [hypervisor.md](hypervisor.md)); no automated end-to-end test |
 | Full live scans, Linux | `nanshe scan --all` on 20 hosts of one lab (19 x86_64, 1 arm64), 2026-11-23, before and after the detection tuning; no process was verified manually |
 | e2e Linux (aarch64, container) | 16 static samples, 2 dynamic and 8 groups of additional assertions |
@@ -278,9 +278,11 @@ Additional assertions:
 | `xmap` | executable section view without a file | 1 | `RWX`, `X-MAP` | 60 |
 | `rx-stage` | write to RW, then R-X | 1 | `X-PRIV` | 30 |
 | `stack-rx` (Linux) | code in anonymous R-X memory calls `pause` from libc and waits there; the return address on the thread's stack points at that code | 1 | `THR-PRIV`, `X-PRIV` | 70 |
+| `stack-masked` (Linux) | like `stack-rx` (Linux), but once the thread waits the main thread removes the execute right from the region and overwrites it with noise; found by unwinding from `.eh_frame` | 1 | `THR-PRIV` | 40 |
 | `thread` | a private R-X region and a thread with its start address in that region, created suspended (nothing executes) | 1 | `THR-PRIV`, `X-PRIV` | 70 |
 | `stack-rx` | a thread sleeps in the kernel and the return address from `Sleep` on its stack points to a private R-X region (the thread start address is legitimate; nothing executes from the region) | 1 | `THR-PRIV`, `X-PRIV` | 70 |
 | `stack-masked` | like `stack-rx`, but the region is RW with high-entropy noise: code hidden while sleeping | 1 | `THR-PRIV` | 40 |
+| `stack-spoof` | a thread calls `Sleep` after pushing by hand a return address into the program's own code that no call instruction precedes (a `jmp` gadget), so the stack shows a frame that no call created | 1 | `STK-SPOOF` | 30 |
 | `inject` | like `rwx`, with an instruction for the model | 1 | `ENT-X`, `RWX`, `X-PRIV` | 90 |
 | `data-noise` | high entropy in RW data (negative control) | 0 | none | - |
 | `rwx-lowent` | RWX, low entropy | 1 | `RWX`, `X-PRIV` | 60 |

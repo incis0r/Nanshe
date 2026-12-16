@@ -3,10 +3,10 @@
 //! ani kody wyjścia. Jej wynik to osobny dokument oznaczony jako niedeterministyczny.
 #![forbid(unsafe_code)]
 
-mod http;
 pub mod backend;
 pub mod cloud;
 pub mod context;
+mod http;
 pub mod pseudo;
 pub mod validate;
 
@@ -14,9 +14,9 @@ use backend::{LlmBackend, ModelInfo, Request};
 use context::{build_region_context, region_id, DataLevel};
 use nanshe_core::*;
 use nanshe_core::{tr, trf};
-use std::result::Result;
 use serde_json::{json, Value};
 use std::path::PathBuf;
+use std::result::Result;
 
 pub const PROMPT_VERSION: &str = "2026-11-22.6";
 pub const LLM_SCHEMA_VERSION: u32 = 1;
@@ -40,27 +40,59 @@ pub struct Options {
 }
 impl Default for Options {
     fn default() -> Self {
-        Options { data_level: DataLevel::D1, min_severity: Severity::Suspicious, lang: "pl".into(), num_ctx: 8192,
-            max_tokens: 900, max_calls: 60, max_regions: 0, cache_dir: None, dry_run: false, keep_suspect: false, audit: false, cloud: false }
+        Options {
+            data_level: DataLevel::D1,
+            min_severity: Severity::Suspicious,
+            lang: "pl".into(),
+            num_ctx: 8192,
+            max_tokens: 900,
+            max_calls: 60,
+            max_regions: 0,
+            cache_dir: None,
+            dry_run: false,
+            keep_suspect: false,
+            audit: false,
+            cloud: false,
+        }
     }
 }
 
 /// Zasady wysyłki poza własną infrastrukturę: chmura tylko za jawną zgodą i nigdy z poziomem D2.
 /// To odmowa w kodzie, nie w konfiguracji.
 pub fn cloud_policy(level: DataLevel, allow_cloud: bool) -> Result<(), String> {
-    if !allow_cloud { return Err(tr!("backend chmurowy wysyła dane poza własną infrastrukturę: wymagana jawna zgoda --allow-cloud (przy danych klienta także zgoda w zakresie zlecenia)", "a cloud backend sends data outside your own infrastructure: explicit consent via --allow-cloud is required (for client data, also consent within the engagement scope)").into()); }
-    if level == DataLevel::D2 { return Err(tr!("poziom danych d2 (surowe bajty, niefiltrowane ciągi) nigdy nie idzie do chmury; użyj d0 albo d1", "data level d2 (raw bytes, unfiltered strings) never goes to the cloud; use d0 or d1").into()); }
+    if !allow_cloud {
+        return Err(tr!("backend chmurowy wysyła dane poza własną infrastrukturę: wymagana jawna zgoda --allow-cloud (przy danych klienta także zgoda w zakresie zlecenia)", "a cloud backend sends data outside your own infrastructure: explicit consent via --allow-cloud is required (for client data, also consent within the engagement scope)").into());
+    }
+    if level == DataLevel::D2 {
+        return Err(tr!(
+            "poziom danych d2 (surowe bajty, niefiltrowane ciągi) nigdy nie idzie do chmury; użyj d0 albo d1",
+            "data level d2 (raw bytes, unfiltered strings) never goes to the cloud; use d0 or d1"
+        )
+        .into());
+    }
     Ok(())
 }
 
-pub struct Outcome { pub result: Value, pub audit: Vec<Value>, pub payloads: Vec<Value> }
+pub struct Outcome {
+    pub result: Value,
+    pub audit: Vec<Value>,
+    pub payloads: Vec<Value>,
+}
 
 pub use nanshe_core::sha256_hex;
 
 /// Słowniczek tagów pochodzi z bazy wiedzy (`kb/*.json`, pole `en`): jedno źródło dla raportu i modelu.
-fn glossary() -> String { nanshe_kb::Kb::llm_glossary() }
+fn glossary() -> String {
+    nanshe_kb::Kb::llm_glossary()
+}
 
-fn lang_name(l: &str) -> &'static str { if l == "en" { "English" } else { "Polish" } }
+fn lang_name(l: &str) -> &'static str {
+    if l == "en" {
+        "English"
+    } else {
+        "Polish"
+    }
+}
 
 fn system_t1(lang: &str) -> String {
     format!("You assist a memory-forensics analyst. The input is ONE JSON object describing a memory region flagged by the deterministic detectors of the tool Nanshe. \
@@ -90,22 +122,47 @@ struct Runner<'a> {
     backend: &'a dyn LlmBackend,
     opts: &'a Options,
     model: &'a ModelInfo,
-    calls: usize, cache_hits: usize, prompt_tokens: u64, output_tokens: u64,
-    audit: Vec<Value>, payloads: Vec<Value>,
+    calls: usize,
+    cache_hits: usize,
+    prompt_tokens: u64,
+    output_tokens: u64,
+    audit: Vec<Value>,
+    payloads: Vec<Value>,
     pseudo: Option<pseudo::Pseudo>,
 }
 
-enum Run<T> { Ok(T, Vec<String>), Rejected(String), Skipped(String) }
+enum Run<T> {
+    Ok(T, Vec<String>),
+    Rejected(String),
+    Skipped(String),
+}
 
 impl<'a> Runner<'a> {
     fn cache_path(&self, system: &str, user: &str) -> Option<PathBuf> {
-        let key = sha256_hex(format!("{}\0{}\0{}\0{}\0{}\0{}", PROMPT_VERSION, self.model.backend, self.model.model,
-            self.model.digest.as_deref().unwrap_or(""), system, user).as_bytes());
+        let key = sha256_hex(
+            format!(
+                "{}\0{}\0{}\0{}\0{}\0{}",
+                PROMPT_VERSION,
+                self.model.backend,
+                self.model.model,
+                self.model.digest.as_deref().unwrap_or(""),
+                system,
+                user
+            )
+            .as_bytes(),
+        );
         self.opts.cache_dir.as_ref().map(|d| d.join(format!("{key}.json")))
     }
 
-    fn run<T>(&mut self, task: &str, id: &str, system: String, user: &Value, schema: Value,
-              validate: impl Fn(&str) -> Result<(T, Vec<String>), String>) -> Run<T> {
+    fn run<T>(
+        &mut self,
+        task: &str,
+        id: &str,
+        system: String,
+        user: &Value,
+        schema: Value,
+        validate: impl Fn(&str) -> Result<(T, Vec<String>), String>,
+    ) -> Run<T> {
         if self.opts.cloud && self.opts.data_level == DataLevel::D2 {
             return Run::Skipped(tr!("poziom d2 nie jest wysyłany do chmury", "level d2 is not sent to the cloud").into());
         }
@@ -113,7 +170,10 @@ impl<'a> Runner<'a> {
         let pseudonymized = self.pseudo.as_mut().map(|p| p.apply(user));
         let user = pseudonymized.as_ref().unwrap_or(user);
         let back = self.pseudo.clone();
-        let validate = |t: &str| match &back { Some(p) => validate(&p.reverse(t)), None => validate(t) };
+        let validate = |t: &str| match &back {
+            Some(p) => validate(&p.reverse(t)),
+            None => validate(t),
+        };
         let user_s = serde_json::to_string(user).expect("kontekst");
         if self.opts.dry_run {
             self.payloads.push(json!({ "task": task, "id": id, "system": system, "user": user }));
@@ -122,30 +182,59 @@ impl<'a> Runner<'a> {
         // szacunek zachowawczy: 3 znaki na token; Ollama po cichu obcina za długie prompty
         let est = (system.len() + user_s.len()) / 3 + self.opts.max_tokens as usize;
         if est > self.opts.num_ctx as usize {
-            return Run::Skipped(trf!("zapytanie (~{est} tokenów) nie mieści się w oknie kontekstu {}", "the request (~{est} tokens) does not fit in the context window of {}", self.opts.num_ctx));
+            return Run::Skipped(trf!(
+                "zapytanie (~{est} tokenów) nie mieści się w oknie kontekstu {}",
+                "the request (~{est} tokens) does not fit in the context window of {}",
+                self.opts.num_ctx
+            ));
         }
         let cache = self.cache_path(&system, &user_s);
         if let Some(text) = cache.as_ref().and_then(|p| std::fs::read_to_string(p).ok()) {
             if let Ok((v, notes)) = validate(&text) {
                 self.cache_hits += 1;
-                if self.opts.audit { self.audit.push(json!({ "task": task, "id": id, "cached": true, "user": user, "response": text })); }
+                if self.opts.audit {
+                    self.audit.push(json!({ "task": task, "id": id, "cached": true, "user": user, "response": text }));
+                }
                 return Run::Ok(v, notes);
             }
         }
         let mut last = String::new();
         for attempt in 0..2 {
-            if self.calls >= self.opts.max_calls { return Run::Skipped(trf!("wyczerpany limit zapytań ({})", "request limit exhausted ({})", self.opts.max_calls)); }
-            let sys = if attempt == 0 { system.clone() } else {
+            if self.calls >= self.opts.max_calls {
+                return Run::Skipped(trf!("wyczerpany limit zapytań ({})", "request limit exhausted ({})", self.opts.max_calls));
+            }
+            let sys = if attempt == 0 {
+                system.clone()
+            } else {
                 // Komunikat walidatora powstał po przywróceniu prawdziwych wartości, więc może je zawierać:
                 // przed wysłaniem do chmury przechodzi przez pseudonimizację jak każdy inny tekst.
-                let why = match self.pseudo.as_mut() { Some(p) => p.apply_str(&last), None => last.clone() };
-                format!("{system}\nYour previous answer was rejected by the validator ({}). Answer again and fix this.", why.chars().take(200).collect::<String>())
+                let why = match self.pseudo.as_mut() {
+                    Some(p) => p.apply_str(&last),
+                    None => last.clone(),
+                };
+                format!(
+                    "{system}\nYour previous answer was rejected by the validator ({}). Answer again and fix this.",
+                    why.chars().take(200).collect::<String>()
+                )
             };
             self.calls += 1;
-            let resp = self.backend.complete(&Request { system: sys, user: user_s.clone(), schema: schema.clone(), max_tokens: self.opts.max_tokens, num_ctx: self.opts.num_ctx });
-            let resp = match resp { Ok(r) => r, Err(e) => { last = format!("backend: {e}"); 
-                if self.opts.audit { self.audit.push(json!({ "task": task, "id": id, "attempt": attempt, "error": last })); }
-                continue; } };
+            let resp = self.backend.complete(&Request {
+                system: sys,
+                user: user_s.clone(),
+                schema: schema.clone(),
+                max_tokens: self.opts.max_tokens,
+                num_ctx: self.opts.num_ctx,
+            });
+            let resp = match resp {
+                Ok(r) => r,
+                Err(e) => {
+                    last = format!("backend: {e}");
+                    if self.opts.audit {
+                        self.audit.push(json!({ "task": task, "id": id, "attempt": attempt, "error": last }));
+                    }
+                    continue;
+                }
+            };
             self.prompt_tokens += resp.prompt_tokens;
             self.output_tokens += resp.output_tokens;
             let verdict = validate(&resp.text);
@@ -156,7 +245,9 @@ impl<'a> Runner<'a> {
             match verdict {
                 Ok((v, notes)) => {
                     if let Some(p) = &cache {
-                        if let Some(d) = p.parent() { let _ = std::fs::create_dir_all(d); }
+                        if let Some(d) = p.parent() {
+                            let _ = std::fs::create_dir_all(d);
+                        }
                         let _ = nanshe_core::write_private(p, &resp.text);
                     }
                     return Run::Ok(v, notes);
@@ -168,14 +259,34 @@ impl<'a> Runner<'a> {
     }
 }
 
-pub fn explain(scan: &ScanResult, scan_sha256: &str, backend: &dyn LlmBackend, model: &ModelInfo, opts: &Options, timestamp: &str) -> Outcome {
-    let mut rn = Runner { backend, opts, model, calls: 0, cache_hits: 0, prompt_tokens: 0, output_tokens: 0, audit: vec![], payloads: vec![],
-        pseudo: opts.cloud.then(|| pseudo::Pseudo::new(&scan.host)) };
+pub fn explain(
+    scan: &ScanResult,
+    scan_sha256: &str,
+    backend: &dyn LlmBackend,
+    model: &ModelInfo,
+    opts: &Options,
+    timestamp: &str,
+) -> Outcome {
+    let mut rn = Runner {
+        backend,
+        opts,
+        model,
+        calls: 0,
+        cache_hits: 0,
+        prompt_tokens: 0,
+        output_tokens: 0,
+        audit: vec![],
+        payloads: vec![],
+        pseudo: opts.cloud.then(|| pseudo::Pseudo::new(&scan.host)),
+    };
     let mut processes = Vec::new();
 
     for p in &scan.processes {
-        let mut flagged: Vec<&RegionReport> = p.regions.iter().filter(|r| !r.findings.is_empty() && r.severity >= opts.min_severity).collect();
-        if flagged.is_empty() { continue; }
+        let mut flagged: Vec<&RegionReport> =
+            p.regions.iter().filter(|r| !r.findings.is_empty() && r.severity >= opts.min_severity).collect();
+        if flagged.is_empty() {
+            continue;
+        }
         flagged.sort_by(|a, b| b.score.cmp(&a.score).then(a.region.base.cmp(&b.region.base)));
 
         let mut regions_out = Vec::new();
@@ -190,10 +301,13 @@ pub fn explain(scan: &ScanResult, scan_sha256: &str, backend: &dyn LlmBackend, m
             }
             let ctx = build_region_context(p, rr, opts.data_level, opts.keep_suspect);
             let mut markers: Vec<&str> = Vec::new();
-            if ctx.injection_suspected { markers.push("LLM-INJECT"); }
+            if ctx.injection_suspected {
+                markers.push("LLM-INJECT");
+            }
             let ids = ctx.finding_ids.clone();
-            let run = rn.run("T1", &ctx.region_id, system_t1(&opts.lang), &ctx.payload, validate::explanation_schema(),
-                |raw| validate::validate_explanation(raw, &ids));
+            let run = rn.run("T1", &ctx.region_id, system_t1(&opts.lang), &ctx.payload, validate::explanation_schema(), |raw| {
+                validate::validate_explanation(raw, &ids)
+            });
             let mut top = Value::Null;
             let mut out = json!({ "region_id": ctx.region_id, "base": format!("{:#x}", rr.region.base),
                 "deterministic_score": rr.score, "markers": markers, "strings_redacted": ctx.redacted });
@@ -204,8 +318,14 @@ pub fn explain(scan: &ScanResult, scan_sha256: &str, backend: &dyn LlmBackend, m
                     out["validator_notes"] = json!(notes);
                     out["explanation"] = serde_json::to_value(&e).expect("explanation");
                 }
-                Run::Rejected(why) => { out["status"] = json!("rejected"); out["reason"] = json!(why); }
-                Run::Skipped(why) => { out["status"] = json!("skipped"); out["reason"] = json!(why); }
+                Run::Rejected(why) => {
+                    out["status"] = json!("rejected");
+                    out["reason"] = json!(why);
+                }
+                Run::Skipped(why) => {
+                    out["status"] = json!("skipped");
+                    out["reason"] = json!(why);
+                }
             }
             t2_regions.push(json!({
                 "id": ctx.region_id, "base": format!("{:#x}", rr.region.base), "size": rr.region.size,
@@ -228,9 +348,15 @@ pub fn explain(scan: &ScanResult, scan_sha256: &str, backend: &dyn LlmBackend, m
             }
             let payload = json!({ "task": "T2", "process": proc_ctx, "regions": t2_regions });
             let pid_s = p.info.pid.map(|x| x.to_string()).unwrap_or_else(|| "-".into());
-            match rn.run("T2", &pid_s, system_t2(&opts.lang), &payload, validate::correlation_schema(),
-                |raw| validate::validate_correlation(raw, &rids)) {
-                Run::Ok(c, notes) => { let mut v = serde_json::to_value(&c).expect("correlation"); v["status"] = json!("ok"); v["validator_notes"] = json!(notes); v }
+            match rn.run("T2", &pid_s, system_t2(&opts.lang), &payload, validate::correlation_schema(), |raw| {
+                validate::validate_correlation(raw, &rids)
+            }) {
+                Run::Ok(c, notes) => {
+                    let mut v = serde_json::to_value(&c).expect("correlation");
+                    v["status"] = json!("ok");
+                    v["validator_notes"] = json!(notes);
+                    v
+                }
                 Run::Rejected(why) => json!({ "status": "rejected", "reason": why }),
                 Run::Skipped(why) => json!({ "status": "skipped", "reason": why }),
             }
@@ -259,30 +385,114 @@ mod tests {
     use backend::Response;
     use std::cell::RefCell;
 
-    struct Mock { answers: RefCell<Vec<String>>, seen: RefCell<Vec<String>> }
-    impl Mock { fn new(a: &[&str]) -> Self { Mock { answers: RefCell::new(a.iter().rev().map(|s| s.to_string()).collect()), seen: RefCell::new(vec![]) } } }
+    struct Mock {
+        answers: RefCell<Vec<String>>,
+        seen: RefCell<Vec<String>>,
+    }
+    impl Mock {
+        fn new(a: &[&str]) -> Self {
+            Mock { answers: RefCell::new(a.iter().rev().map(|s| s.to_string()).collect()), seen: RefCell::new(vec![]) }
+        }
+    }
     impl LlmBackend for Mock {
-        fn info(&self) -> Result<ModelInfo, String> { Ok(mi()) }
+        fn info(&self) -> Result<ModelInfo, String> {
+            Ok(mi())
+        }
         fn complete(&self, req: &Request) -> Result<Response, String> {
             self.seen.borrow_mut().push(format!("{}\n{}", req.system, req.user));
             let t = self.answers.borrow_mut().pop().ok_or("brak odpowiedzi")?;
             Ok(Response { text: t, prompt_tokens: 10, output_tokens: 5 })
         }
     }
-    fn mi() -> ModelInfo { ModelInfo { backend: "mock".into(), model: "m".into(), digest: Some("d".into()), context_length: None, server_version: None, fixed_sampling: true } }
+    fn mi() -> ModelInfo {
+        ModelInfo {
+            backend: "mock".into(),
+            model: "m".into(),
+            digest: Some("d".into()),
+            context_length: None,
+            server_version: None,
+            fixed_sampling: true,
+        }
+    }
 
     fn scan(n_regions: u64, bytes: &[u8]) -> ScanResult {
-        let regs: Vec<RegionReport> = (0..n_regions).map(|i| {
-            let base = 0x7000 + i * 0x10000;
-            let region = Region { base, size: 8192, prot: Prot::parse("rwx"), kind: RegionKind::Private, backing: None, backing_deleted: false, label: None, readable: true };
-            let f = Finding { id: format!("5:{base:x}:RWX"), detector: "rwx".into(), tag: "RWX".into(), addr: base, size: 8192, prot: region.prot,
-                entropy: None, weight: 30, reason: "r".into(), bytes_hex: Some(hex(bytes)) };
-            RegionReport { region, bytes_read: 8192, truncated: false, entropy_max: Some(7.9), entropy_mean: Some(5.0), zero_pages: 0,
-                score: 60, severity: Severity::High, allowlisted: None, allocation: None, findings: vec![f], heat: None, profile: None, strings: vec![], sha256: None }
-        }).collect();
-        ScanResult { schema_version: 1, tool_version: "t".into(), timestamp: "x".into(), host: "h".into(), heat_cell_bytes: 65536, partial: false,
-            processes: vec![ProcessReport { info: SourceInfo { os: "linux".into(), arch: "x86_64".into(), pid: Some(5), name: Some("p".into()), source_type: "live".into(), exe: None, exe_deleted: false, exe_verified: false },
-                regions_total: n_regions, regions_unreadable: 0, bytes_scanned: 0, max_severity: Severity::High, error: None, regions: regs, layout: None, stacks: None, context: None }], lang: None, host_info: None, files: vec![] }
+        let regs: Vec<RegionReport> = (0..n_regions)
+            .map(|i| {
+                let base = 0x7000 + i * 0x10000;
+                let region = Region {
+                    base,
+                    size: 8192,
+                    prot: Prot::parse("rwx"),
+                    kind: RegionKind::Private,
+                    backing: None,
+                    backing_deleted: false,
+                    label: None,
+                    readable: true,
+                };
+                let f = Finding {
+                    id: format!("5:{base:x}:RWX"),
+                    detector: "rwx".into(),
+                    tag: "RWX".into(),
+                    addr: base,
+                    size: 8192,
+                    prot: region.prot,
+                    entropy: None,
+                    weight: 30,
+                    reason: "r".into(),
+                    bytes_hex: Some(hex(bytes)),
+                };
+                RegionReport {
+                    region,
+                    bytes_read: 8192,
+                    truncated: false,
+                    entropy_max: Some(7.9),
+                    entropy_mean: Some(5.0),
+                    zero_pages: 0,
+                    score: 60,
+                    severity: Severity::High,
+                    allowlisted: None,
+                    allocation: None,
+                    findings: vec![f],
+                    heat: None,
+                    profile: None,
+                    strings: vec![],
+                    sha256: None,
+                }
+            })
+            .collect();
+        ScanResult {
+            schema_version: 1,
+            tool_version: "t".into(),
+            timestamp: "x".into(),
+            host: "h".into(),
+            heat_cell_bytes: 65536,
+            partial: false,
+            processes: vec![ProcessReport {
+                info: SourceInfo {
+                    os: "linux".into(),
+                    arch: "x86_64".into(),
+                    pid: Some(5),
+                    name: Some("p".into()),
+                    source_type: "live".into(),
+                    exe: None,
+                    exe_deleted: false,
+                    exe_verified: false,
+                },
+                regions_total: n_regions,
+                regions_unreadable: 0,
+                bytes_scanned: 0,
+                max_severity: Severity::High,
+                error: None,
+                regions: regs,
+                layout: None,
+                stacks: None,
+                context: None,
+            }],
+            lang: None,
+            host_info: None,
+            files: vec![],
+            sampling: None,
+        }
     }
     fn good(id: &str) -> String {
         json!({"hypotheses":[{"label":"shellcode-stager","confidence":"assessed","for":["a"],"against":["b"],"evidence":[id]}],"summary":"s"}).to_string()
@@ -363,7 +573,8 @@ mod tests {
         let s = scan(4, b"abcdefgh");
         let m = Mock::new(&[]);
         let o = explain(&s, "abc", &m, &mi(), &Options { max_regions: 2, dry_run: true, ..Options::default() }, "ts");
-        let st: Vec<&str> = o.result["processes"][0]["regions"].as_array().unwrap().iter().map(|r| r["reason"].as_str().unwrap_or("-")).collect();
+        let st: Vec<&str> =
+            o.result["processes"][0]["regions"].as_array().unwrap().iter().map(|r| r["reason"].as_str().unwrap_or("-")).collect();
         assert_eq!(st.iter().filter(|x| x.contains("--max-regions")).count(), 2, "{st:?}");
         assert!(o.result["processes"][0]["regions"][3]["reason"].as_str().unwrap().contains("--max-regions"));
         assert_eq!(o.payloads.iter().filter(|p| p["task"] == "T1").count(), 2, "tylko dwa regiony trafiają do modelu");
@@ -450,7 +661,9 @@ mod tests {
     fn retry_feedback_does_not_leak_restored_values() {
         // Model wpisuje etykietę w pole dowodów; walidator widzi wartość przywróconą i cytuje ją w błędzie.
         let s = scan(1, b"\0open /home/jkowalski/a.bin now\0");
-        let bad = json!({"hypotheses":[{"label":"packer","confidence":"assessed","for":["a"],"against":[],"evidence":["USER_1"]}],"summary":"s"}).to_string();
+        let bad =
+            json!({"hypotheses":[{"label":"packer","confidence":"assessed","for":["a"],"against":[],"evidence":["USER_1"]}],"summary":"s"})
+                .to_string();
         let m = Mock::new(&[&bad, &good("5:7000:RWX")]);
         let o = explain(&s, "abc", &m, &mi(), &Options { cloud: true, ..Options::default() }, "ts");
         assert_eq!(o.result["processes"][0]["regions"][0]["status"], "ok");

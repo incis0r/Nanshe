@@ -6,20 +6,22 @@ Triage pamięci: wskazuje regiony, którym powinien przyjrzeć się człowiek. P
 
 ## Jak wygląda wynik
 
-Skan 25 procesów małego serwera Linux z sześcioma podłożonymi technikami działania w pamięci trwał **3,8 s**. Początek wydruku (przebieg po angielsku):
+Skan 26 procesów małego serwera Linux z siedmioma podłożonymi technikami działania w pamięci trwał **1,3 s**. Początek wydruku (przebieg po angielsku):
 
 ```text
-nanshe 0.2.0 | host 7acaf18e872f | linux/aarch64 | 25 processes | 206 findings in 25 processes
+nanshe 0.2.0 | host 47082562955f | linux/aarch64 | 26 processes | 210 findings in 26 processes
 
 HIGH (2)
-[9626] python3  52 regions, 22 MiB
+[9716] python3  52 regions, 22 MiB
     X-PRIV,THR-PRIV,SHC    1 x 4 KiB             r-x  score  70  <anon> (reduced: jit:python)
-[9639] metrics-agent  16 regions, 1.9 MiB
+[9729] metrics-agent  16 regions, 1.9 MiB
     X-PRIV,THR-PRIV        1 x 4 KiB             r-x  score  70  <anon>
 
-SUSPICIOUS (3)
-[9620] 3  19 regions, 2.5 MiB
+SUSPICIOUS (4)
+[9710] 3  19 regions, 2.5 MiB
     MEMFD                  1 x 32 KiB            r-x  score  40  memfd:kworker
+[9736] telemetryd  18 regions, 10 MiB
+    THR-PRIV               1 x 12 KiB            rw-  score  40  <anon>
 ...
 TAGS
     MEMFD                  1 x 32 KiB            r-x  score  40  memfd:kworker
@@ -32,13 +34,14 @@ Raport z tego skanu zaczyna się od procesów do sprawdzenia w pierwszej kolejno
 
 | Priority | Process | Why |
 |---|---|---|
-| P1 | 9626 python3 | A characteristic is present that a just-in-time (JIT) runtime does not explain: THR-PRIV (thread running from memory not backed by a file). |
-| P1 | 9639 metrics-agent | A characteristic is present that a just-in-time (JIT) runtime does not explain: THR-PRIV (thread running from memory not backed by a file). |
-| P1 | 9620 3 | A characteristic is present that a just-in-time (JIT) runtime does not explain: MEMFD (code from a file that exists only in memory). |
-| P1 | 9631 sleep | The variable LD\_PRELOAD forces a library from a temporary directory (/tmp/libnss\_cache.so) into this program, and its code is mapped as executable. System programs do not load code from such directories. |
-| P2 | 9622 .cache-update | Findings of severity "suspicious" in a program started from outside system directories. |
+| P1 | 9716 python3 | A characteristic is present that a just-in-time (JIT) runtime does not explain: THR-PRIV (thread running from memory not backed by a file). |
+| P1 | 9729 metrics-agent | A characteristic is present that a just-in-time (JIT) runtime does not explain: THR-PRIV (thread running from memory not backed by a file). |
+| P1 | 9710 3 | A characteristic is present that a just-in-time (JIT) runtime does not explain: MEMFD (code from a file that exists only in memory). |
+| P1 | 9736 telemetryd | A characteristic is present that a just-in-time (JIT) runtime does not explain: THR-PRIV (thread running from memory not backed by a file). |
+| P1 | 9721 sleep | The variable LD\_PRELOAD forces a library from a temporary directory (/tmp/libnss\_cache.so) into this program, and its code is mapped as executable. System programs do not load code from such directories. |
+| P2 | 9712 .cache-update | Findings of severity "suspicious" in a program started from outside system directories. |
 
-To fragment [studium przypadku](docs/pl/studium-przypadku.md), które każdy może powtórzyć jednym skryptem: 5 podłożonych technik wykonujących kod zostało wykrytych, wariant chowający kod na czas uśpienia został pominięty, a żaden z 19 zwykłych procesów nie dostał znaleziska. Pierwszy przebieg studium dał 6 fałszywych alarmów i stawiał jedną technikę na końcu kolejki; studium opisuje, co zmieniono. Pełny raport z tego przebiegu: [Markdown](docs/examples/case-study/report.md), [PDF](docs/examples/case-study/report.pdf).
+To fragment [studium przypadku](docs/pl/studium-przypadku.md), które każdy może powtórzyć jednym skryptem: 6 podłożonych technik, których kod jakiś wątek wykonuje albo w którym czeka, zostało wykrytych (jedna z nich trzyma kod jako niewykonywalny na czas uśpienia), wariant, na którego schowany kod nie wskazuje żaden wątek, został pominięty, a żaden z 19 zwykłych procesów nie dostał znaleziska. Wcześniejsze przebiegi studium dały 6 fałszywych alarmów, potem 1, i stawiały jedną technikę na końcu kolejki; studium opisuje, co zmieniono. Pełny raport z tego przebiegu: [Markdown](docs/examples/case-study/report.md), [PDF](docs/examples/case-study/report.pdf).
 
 Inne zmierzone czasy skanu: wszystkie 694 procesy stacji z macOS jako root w 31 s (19 z nich czytelnych; resztę chroni system).
 

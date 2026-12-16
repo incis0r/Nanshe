@@ -75,6 +75,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "ehframe"
+path = "fuzz_targets/ehframe.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "report"
 path = "fuzz_targets/report.rs"
 test = false

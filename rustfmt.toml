@@ -1,0 +1,3 @@
+# Wide lines on purpose: tables of patterns and one-line cases read better unbroken.
+max_width = 140
+use_small_heuristics = "Max"

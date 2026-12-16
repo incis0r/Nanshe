@@ -1,11 +1,11 @@
 #!/bin/sh
 # Fuzzing parserów danych niezaufanych w kontenerze (kompilator nightly i cargo-fuzz są instalowane w kontenerze,
 # nie na stacji). Użycie: scripts/fuzz.sh [sekundy na cel, domyślnie 60] [cele...]
-# Cele: dump pediff pagetables maps detectors wintables llm report unwind. Korpus i znalezione przypadki: fuzz/corpus, fuzz/artifacts.
+# Cele: dump pediff pagetables maps detectors wintables llm report unwind ehframe. Korpus i znalezione przypadki: fuzz/corpus, fuzz/artifacts.
 set -eu
 cd "$(dirname "$0")/.."
 SECS="${1:-60}"; [ $# -gt 0 ] && shift
-TARGETS="${*:-dump pediff pagetables maps detectors wintables llm report unwind}"
+TARGETS="${*:-dump pediff pagetables maps detectors wintables llm report unwind ehframe}"
 podman run --rm -i --platform "linux/$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')" -v "$PWD":/src -v nanshe-fuzz-target:/target -v nanshe-fuzz-cargo:/usr/local/cargo/registry -v nanshe-fuzz-rustup:/usr/local/rustup \
   -e CARGO_TARGET_DIR=/target -e SECS="$SECS" -e TARGETS="$TARGETS" -w /src docker.io/library/rust:1-bookworm sh -c '
     set -e

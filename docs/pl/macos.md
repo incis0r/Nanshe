@@ -108,6 +108,8 @@ Dla procesu ze znaleziskiem od wagi „podejrzane" skan zbiera dodatkowo, wyłą
 | rodzic, przodkowie, dzieci, użytkownik | `proc_pidinfo` (`PROC_PIDT_SHORTBSDINFO`) dla wszystkich procesów |
 | czas startu, liczba wątków | `PROC_PIDTBSDINFO`, `PROC_PIDTASKINFO` |
 | wiersz poleceń | `sysctl` `KERN_PROCARGS2` (treść z pamięci procesu, więc tylko wskazówka) |
+| zmienne programu ładującego `DYLD_INSERT_LIBRARIES`, `DYLD_LIBRARY_PATH`, `DYLD_FRAMEWORK_PATH` | środowisko w tej samej odpowiedzi `KERN_PROCARGS2`; reszta środowiska nie jest zbierana |
+| czy plik programu na dysku jest tym, który proces wykonuje | urządzenie i i-węzeł pliku stojącego za mapowaniem obrazu programu (`PROC_PIDREGIONPATHINFO`) porównane z plikiem pod ścieżką |
 | katalog roboczy | `PROC_PIDVNODEPATHINFO` |
 | plik programu: rozmiar, czas zmiany, właściciel, tryb, SHA-256 | ścieżka z `proc_pidpath`, plik czytany z dysku |
 | deskryptory: liczba wszystkich i pierwsze 300 z typem; pliki ze ścieżką i znacznikiem „usunięty" | `PROC_PIDLISTFDS`, `PROC_PIDFDVNODEPATHINFO` |
@@ -115,7 +117,11 @@ Dla procesu ze znaleziskiem od wagi „podejrzane" skan zbiera dodatkowo, wyłą
 | podpis kodu i istotne uprawnienia programu | `csops` |
 | czas uruchomienia systemu | `sysctl` `kern.boottime` |
 
-Deskryptory, gniazda i katalog roboczy procesu innego użytkownika są dostępne tylko dla roota; gdy system odmawia, wynik mówi to wprost. Potoki i pozostałe typy deskryptorów są zapisywane bez nazwy. Plik programu jest czytany spod ścieżki podanej przez jądro: po podmianie pliku na dysku skrót dotyczy nowego pliku, nie uruchomionego.
+Deskryptory, gniazda i katalog roboczy procesu innego użytkownika są dostępne tylko dla roota; gdy system odmawia, wynik mówi to wprost. Potoki i pozostałe typy deskryptorów są zapisywane bez nazwy. Plik programu jest czytany spod ścieżki podanej przez jądro: po podmianie pliku na dysku skrót dotyczy nowego pliku, nie uruchomionego. Kontekst zawiera wtedy wiersz „plik programu na dysku: inny niż wykonywany".
+
+**Biblioteki wymuszone.** Proces uruchomiony ze zmienną `DYLD_INSERT_LIBRARIES` ma ją w kontekście. W raporcie daje to priorytet P2, a P1, gdy zmienna wskazuje plik, którego kod jest zmapowany z katalogu zapisywalnego dla wszystkich (`X-TMP`); ścieżka przez dowiązanie `/tmp` jest dopasowywana do `/private/tmp`. System ignoruje te zmienne w programach z utwardzonym środowiskiem i w programach systemowych, więc sama zmienna w środowisku nie dowodzi, że biblioteka została załadowana: dowodem jest mapa pamięci. Środowisko procesu innego użytkownika dostaje tylko root; gdy nie da się go odczytać, wynik mówi, że zmienna nie została sprawdzona.
+
+**Potwierdzony plik programu.** Pole `exe_verified` w wyniku jest prawdziwe, gdy plik pod ścieżką jest plikiem wykonywanym (to samo urządzenie i i-węzeł co mapowanie obrazu programu), należy do roota i nie jest zapisywalny dla grupy ani pozostałych: te same warunki co na Linuksie. Pomiar na stacji (2026-12-15, jako root): 9 z 27 czytelnych procesów, wszystkie z katalogów należących do roota (MacPorts w `/opt/local`, jedna aplikacja zainstalowana dla wszystkich użytkowników); programy z katalogu domowego i pliki Homebrew należące do użytkownika nie są potwierdzone. Na macOS żadna waga nie zależy od tego pola: obniżka dla JIT nadal opiera się wyłącznie na opisanych niżej faktach o podpisie, a nazwy programów nie dają obniżki.
 
 Uwagi do czytania wyników:
 
@@ -139,6 +145,27 @@ Uwagi do czytania wyników:
 - Kroki sprawdzenia z bazy wiedzy dla `THR-PRIV` (`sample`), `IMG-MOD` (`vmmap`, `codesign --verify`) i `X-TMP` uruchomiono 2026-11-28 na próbkach; oba kroki z `lldb` (zapis regionu do pliku, deasemblacja przed adresem) uruchomiono jako root 2026-11-29 na próbce `shc`: region 16384 bajtów zapisany w całości, proces po odłączeniu działał dalej.
 - Jako root (2026-11-29, 694 procesy, 31 s) czytelnych było 19 procesów, bez roota tego samego dnia 17: doszły po jednym procesie użytkownika `root` i `_tor`, pozostałe chroni system niezależnie od uprawnień. Stosy: 236 wątków odczytanych, 234 czekały w jądrze, 211 przeszło do końca, 0 poza kodem z pliku, 23 porzucone. Próbki `stack-rx`, `patch` i `ctx` uruchomione jako użytkownik `nobody` dały jako root oczekiwane znaleziska i kontekst (gniazda, otwarte pliki, proces potomny); skaner zwykłego użytkownika dostał dla nich odmowę dostępu (kod wyjścia 2).
 - Nieobjęte: root, procesy innych użytkowników, Mac z procesorem Intel, Rosetta, prawdziwe złośliwe oprogramowanie.
+
+## Studium przypadku: techniki działania w pamięci na stacji
+
+`scripts/case-study-macos.sh` odtwarza kompilatorem systemu techniki działania w pamięci, których szuka Nanshe, obok prawdziwych procesów maszyny, po czym skanuje raz wszystkie procesy jako root i liczy, co wykryto, co pominięto i ile zwykłych procesów dostało znalezisko. Musi działać jako root na własnym Macu analityka, na wcześniej zbudowanym pliku z uprawnieniem debugera:
+
+```sh
+sudo -n env NANSHE_CS_BIN=dist/macos/nanshe sh scripts/case-study-macos.sh /tmp/cs-macos
+```
+
+Ładunki są nieszkodliwe (każdy wątek roboczy czeka w `pause`). Podłożone programy są budowane w `/usr/local` (nie w katalogu zapisywalnym dla wszystkich), więc tylko scenariusz celowo używający `/private/tmp` dostaje znalezisko za położenie; na końcu są zabijane.
+
+| # | Technika | Jak jest odtworzona | Znaleziska | ATT&CK |
+|---|---|---|---|---|
+| 1 | Kod działający wyłącznie z pamięci | wątek roboczy czeka w wywołaniu biblioteki wykonanym z wykonywalnej pamięci anonimowej | `X-PRIV`, `THR-PRIV` | T1620 |
+| 2 | Nagłówek modułu zmapowany ręcznie | cienki nagłówek Mach-O arm64 na bajtach o wysokiej entropii, w pamięci wykonywalnej bez pliku | `HDR`, `ENT-X`, `X-PRIV` | T1620, T1027 |
+| 3 | Kod uruchomiony z katalogu tymczasowego | ten sam program skopiowany do `/private/tmp` i stamtąd uruchomiony | `X-TMP` (oraz `X-PRIV`, `THR-PRIV`) | T1036 |
+| 4 | Biblioteka wymuszona w programie | `DYLD_INSERT_LIBRARIES` wskazujący bibliotekę w `/private/tmp`, wstrzyknięty do lokalnie zbudowanej ofiary (program z utwardzonym środowiskiem oraz każdy program systemowy ignoruje tę zmienną) | `X-TMP`, priorytet P1 | T1574.006 |
+| 5 | Uśpiony implant chowający kod | wątek śpi w wywołaniu biblioteki wykonanym z kodu anonimowego, potem region traci prawo wykonania i jest zamazywany; prowadzi do niego tylko łańcuch ramek stosu | `THR-PRIV` | T1027 |
+| 6 | Unikanie: schowany kod, na który nic nie wskazuje | ten sam kod zostawiony jako zapisywalny i nigdy nieuruchomiony | brak (pominięty) | - |
+
+Inaczej niż studium linuksowe, które działa w świeżym kontenerze, tło jest tu prawdziwą stacją, więc przebieg nie jest powtarzalny proces po procesie, a surowe pliki nie są dołączone (nagłówek skanu zawiera nazwę hosta i listę zainstalowanych aplikacji). Jeden przebieg (2026-12-15, Apple Silicon, jako root): 696 procesów, 13 s; 5 z 5 podłożonych technik, które umieszczają albo wykonują kod, zostało wykrytych, wariant unikający został pominięty; wśród 28 czytelnych zwykłych procesów (resztę chroni system) oznaczono 4, wszystkie to środowiska kompilujące kod w locie z pamięcią zapisywalną i wykonywalną, których podpis nie ma tożsamości wydawcy (Steam i proces Node.js) - obniżka dla środowiska JIT opiera się na tożsamości wydawcy z certyfikatu Apple, której te procesy nie miały. To spodziewany kształt: Nanshe znajduje kod, który się wykonuje, i z założenia nie potrafi obniżyć wagi niepotwierdzonego regionu JIT.
 
 ## Jako stacja analityka
 

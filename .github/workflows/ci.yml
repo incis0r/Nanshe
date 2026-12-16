@@ -15,6 +15,22 @@ concurrency:
 # The nanshe-vm crate is a workspace member; on Linux its unit tests run with the guest-reading code enabled.
 # "nanshe vm" itself is not exercised here (it needs a KVM host with a guest).
 jobs:
+  lint:
+    name: "Formatting, lints and known vulnerabilities in dependencies"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Formatting
+        run: |
+          cargo fmt --all -- --check
+          cargo fmt --manifest-path fuzz/Cargo.toml --all -- --check
+      - name: Lints (Linux code, with the language model layer and the guest reader)
+        run: cargo clippy --workspace --all-targets --features nanshe-cli/llm,nanshe-cli/vm -- -D warnings
+      - name: Known vulnerabilities in dependencies (RustSec advisory database)
+        run: |
+          command -v cargo-audit >/dev/null || cargo install cargo-audit --locked
+          cargo audit
+
   linux:
     name: "Linux (container): unit and end-to-end tests"
     runs-on: ubuntu-latest
@@ -39,6 +55,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Unit tests
         run: cargo test --workspace --features nanshe-cli/llm
+      - name: Lints (code of this system)
+        run: cargo clippy --workspace --all-targets --features nanshe-cli/llm -- -D warnings
       - name: Release build
         run: cargo build --release -p nanshe-cli -p nanshe-samples --features nanshe-cli/llm
 
@@ -49,6 +67,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Unit tests
         run: cargo test --workspace --features nanshe-cli/llm
+      - name: Lints (code of this system)
+        run: cargo clippy --workspace --all-targets --features nanshe-cli/llm -- -D warnings
 
   fuzz:
     name: "Fuzzing: short run of every target"
@@ -59,7 +79,7 @@ jobs:
         run: rustup toolchain install nightly --profile minimal && cargo install cargo-fuzz --locked
       - name: One minute per target
         run: |
-          for t in dump pediff pagetables maps detectors wintables llm report unwind; do
+          for t in dump pediff pagetables maps detectors wintables llm report unwind ehframe; do
             echo "::group::$t"
             cargo +nightly fuzz run "$t" -- -max_total_time=60 -max_len=65536 -timeout=20 -rss_limit_mb=2048 || { echo "::error title=fuzz::target $t failed"; exit 1; }
             echo "::endgroup::"

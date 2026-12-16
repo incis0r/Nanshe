@@ -4,7 +4,8 @@ use nanshe_core::{tr, trf};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-pub const LABELS: [&str; 8] = ["jit", "packer", "reflective-load", "hollowing", "shellcode-stager", "fileless-exec", "benign-unknown", "unknown"];
+pub const LABELS: [&str; 8] =
+    ["jit", "packer", "reflective-load", "hollowing", "shellcode-stager", "fileless-exec", "benign-unknown", "unknown"];
 pub const BENIGN: [&str; 2] = ["jit", "benign-unknown"];
 pub const CONFIDENCE: [&str; 3] = ["established", "assessed", "unconfirmed"];
 const MAX_TEXT: usize = 600;
@@ -30,7 +31,10 @@ pub struct Explanation {
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
-pub struct Group { pub region_ids: Vec<String>, pub description: String }
+pub struct Group {
+    pub region_ids: Vec<String>,
+    pub description: String,
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -49,7 +53,9 @@ fn clip(s: &mut String, what: &str, notes: &mut Vec<String>) {
     }
 }
 fn list_ok(v: &mut [String], what: &str, notes: &mut Vec<String>) -> Result<(), String> {
-    if v.len() > MAX_ITEMS { return Err(trf!("{what}: więcej niż {MAX_ITEMS} pozycji", "{what}: more than {MAX_ITEMS} items")); }
+    if v.len() > MAX_ITEMS {
+        return Err(trf!("{what}: więcej niż {MAX_ITEMS} pozycji", "{what}: more than {MAX_ITEMS} items"));
+    }
     v.iter_mut().for_each(|s| clip(s, what, notes));
     Ok(())
 }
@@ -91,23 +97,41 @@ pub fn correlation_schema() -> Value {
 pub fn validate_explanation(raw: &str, finding_ids: &[String]) -> Result<(Explanation, Vec<String>), String> {
     let mut e: Explanation = serde_json::from_str(raw).map_err(|e| format!("schemat: {e}"))?;
     let mut notes = Vec::new();
-    if e.hypotheses.is_empty() || e.hypotheses.len() > 3 { return Err(tr!("liczba hipotez poza zakresem 1-3", "number of hypotheses outside the range 1-3").into()); }
+    if e.hypotheses.is_empty() || e.hypotheses.len() > 3 {
+        return Err(tr!("liczba hipotez poza zakresem 1-3", "number of hypotheses outside the range 1-3").into());
+    }
     // Hipoteza bez uzasadnienia jest dla analityka bezużyteczna: odrzucamy, zamiast pokazywać pustą.
-    if e.summary.trim().is_empty() { return Err(tr!("puste pole summary", "empty summary field").into()); }
+    if e.summary.trim().is_empty() {
+        return Err(tr!("puste pole summary", "empty summary field").into());
+    }
     clip(&mut e.summary, "summary", &mut notes);
     for h in e.hypotheses.iter_mut() {
-        if h.arguments_for.iter().all(|a| a.trim().is_empty()) { return Err(trf!("hipoteza {} bez żadnego argumentu w polu for", "hypothesis {} has no argument in the for field", h.label)); }
-        if !LABELS.contains(&h.label.as_str()) { return Err(trf!("hipoteza spoza słownika: {}", "hypothesis not in the vocabulary: {}", h.label)); }
-        if !CONFIDENCE.contains(&h.confidence.as_str()) { return Err(trf!("pewność spoza słownika: {}", "confidence not in the vocabulary: {}", h.confidence)); }
+        if h.arguments_for.iter().all(|a| a.trim().is_empty()) {
+            return Err(trf!("hipoteza {} bez żadnego argumentu w polu for", "hypothesis {} has no argument in the for field", h.label));
+        }
+        if !LABELS.contains(&h.label.as_str()) {
+            return Err(trf!("hipoteza spoza słownika: {}", "hypothesis not in the vocabulary: {}", h.label));
+        }
+        if !CONFIDENCE.contains(&h.confidence.as_str()) {
+            return Err(trf!("pewność spoza słownika: {}", "confidence not in the vocabulary: {}", h.confidence));
+        }
         list_ok(&mut h.arguments_for, "for", &mut notes)?;
         list_ok(&mut h.against, "against", &mut notes)?;
-        if h.evidence.is_empty() { return Err(trf!("hipoteza {} bez dowodów", "hypothesis {} has no evidence", h.label)); }
+        if h.evidence.is_empty() {
+            return Err(trf!("hipoteza {} bez dowodów", "hypothesis {} has no evidence", h.label));
+        }
         for id in &h.evidence {
-            if !finding_ids.contains(id) { return Err(trf!("odwołanie do nieistniejącego znaleziska: {id}", "reference to a non-existent finding: {id}")); }
+            if !finding_ids.contains(id) {
+                return Err(trf!("odwołanie do nieistniejącego znaleziska: {id}", "reference to a non-existent finding: {id}"));
+            }
         }
         // Żadne dane wejściowe (także lista dozwolonych) nie dowodzą, że region jest łagodny.
         if BENIGN.contains(&h.label.as_str()) && h.confidence == "established" {
-            return Err(trf!("hipoteza łagodna „{}\" nie może mieć pewności established", "benign hypothesis \"{}\" cannot have confidence established", h.label));
+            return Err(trf!(
+                "hipoteza łagodna „{}\" nie może mieć pewności established",
+                "benign hypothesis \"{}\" cannot have confidence established",
+                h.label
+            ));
         }
     }
     Ok((e, notes))
@@ -119,21 +143,36 @@ pub fn validate_correlation(raw: &str, region_ids: &[String]) -> Result<(Correla
     let mut notes = Vec::new();
     clip(&mut c.summary, "summary", &mut notes);
     list_ok(&mut c.next_steps, "next_steps", &mut notes)?;
-    if c.groups.len() > MAX_ITEMS { return Err(tr!("za dużo grup", "too many groups").into()); }
+    if c.groups.len() > MAX_ITEMS {
+        return Err(tr!("za dużo grup", "too many groups").into());
+    }
     for g in c.groups.iter_mut() {
         clip(&mut g.description, "group.description", &mut notes);
         for id in &g.region_ids {
-            if !region_ids.contains(id) { return Err(trf!("grupa odwołuje się do nieistniejącego regionu: {id}", "group refers to a non-existent region: {id}")); }
+            if !region_ids.contains(id) {
+                return Err(trf!("grupa odwołuje się do nieistniejącego regionu: {id}", "group refers to a non-existent region: {id}"));
+            }
         }
     }
     let mut seen = Vec::new();
     for id in &c.review_order {
-        if !region_ids.contains(id) { return Err(trf!("kolejność odwołuje się do nieistniejącego regionu: {id}", "review order refers to a non-existent region: {id}")); }
-        if !seen.contains(id) { seen.push(id.clone()); }
+        if !region_ids.contains(id) {
+            return Err(trf!(
+                "kolejność odwołuje się do nieistniejącego regionu: {id}",
+                "review order refers to a non-existent region: {id}"
+            ));
+        }
+        if !seen.contains(id) {
+            seen.push(id.clone());
+        }
     }
     let missing: Vec<_> = region_ids.iter().filter(|id| !seen.contains(id)).cloned().collect();
     if !missing.is_empty() {
-        notes.push(trf!("model pominął {} region(ów) w kolejności; dopisane na końcu", "the model omitted {} region(s) from the order; appended at the end", missing.len()));
+        notes.push(trf!(
+            "model pominął {} region(ów) w kolejności; dopisane na końcu",
+            "the model omitted {} region(s) from the order; appended at the end",
+            missing.len()
+        ));
         seen.extend(missing);
     }
     c.review_order = seen;
@@ -143,7 +182,9 @@ pub fn validate_correlation(raw: &str, region_ids: &[String]) -> Result<(Correla
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn ids() -> Vec<String> { vec!["5:7000:RWX".into(), "5:7000:X-PRIV".into()] }
+    fn ids() -> Vec<String> {
+        vec!["5:7000:RWX".into(), "5:7000:X-PRIV".into()]
+    }
     fn exp(label: &str, conf: &str, ev: &str) -> String {
         json!({"hypotheses":[{"label":label,"confidence":conf,"for":["a"],"against":[],"evidence":[ev]}],"summary":"s"}).to_string()
     }
@@ -158,7 +199,8 @@ mod tests {
         assert!(validate_explanation(&exp("malware", "assessed", "5:7000:RWX"), &i).unwrap_err().contains("słownika"));
         assert!(validate_explanation(&exp("packer", "certain", "5:7000:RWX"), &i).unwrap_err().contains("pewność"));
         assert!(validate_explanation(&exp("packer", "assessed", "5:9999:HDR"), &i).unwrap_err().contains("nieistniejącego"));
-        let noev = json!({"hypotheses":[{"label":"packer","confidence":"assessed","for":["a"],"against":[],"evidence":[]}],"summary":"s"}).to_string();
+        let noev = json!({"hypotheses":[{"label":"packer","confidence":"assessed","for":["a"],"against":[],"evidence":[]}],"summary":"s"})
+            .to_string();
         assert!(validate_explanation(&noev, &i).unwrap_err().contains("bez dowodów"));
         let extra = json!({"hypotheses":[],"summary":"s","verdict":"clean"}).to_string();
         assert!(validate_explanation(&extra, &i).unwrap_err().contains("schemat"));
@@ -185,15 +227,21 @@ mod tests {
         assert_eq!(notes.len(), 1);
         let bad = json!({"groups":[],"review_order":["r:5:dead"],"next_steps":[],"summary":"s"}).to_string();
         assert!(validate_correlation(&bad, &r).is_err());
-        let badg = json!({"groups":[{"region_ids":["r:9:1"],"description":"d"}],"review_order":[],"next_steps":[],"summary":"s"}).to_string();
+        let badg =
+            json!({"groups":[{"region_ids":["r:9:1"],"description":"d"}],"review_order":[],"next_steps":[],"summary":"s"}).to_string();
         assert!(validate_correlation(&badg, &r).is_err());
     }
 
     #[test]
     fn explanation_without_reasoning_is_rejected() {
         let ids = vec!["1:a:RWX".to_string()];
-        let mk = |f: serde_json::Value, summary: &str| serde_json::json!({"hypotheses":[{"label":"packer","confidence":"assessed","for":f,"against":[],"evidence":["1:a:RWX"]}],"summary":summary}).to_string();
-        assert!(validate_explanation(&mk(serde_json::json!(["bo tak"]), "s"), &ids).is_ok(), "kontrola: pusta lista against jest dozwolona");
+        let mk = |f: serde_json::Value, summary: &str| {
+            serde_json::json!({"hypotheses":[{"label":"packer","confidence":"assessed","for":f,"against":[],"evidence":["1:a:RWX"]}],"summary":summary}).to_string()
+        };
+        assert!(
+            validate_explanation(&mk(serde_json::json!(["bo tak"]), "s"), &ids).is_ok(),
+            "kontrola: pusta lista against jest dozwolona"
+        );
         assert!(validate_explanation(&mk(serde_json::json!([]), "s"), &ids).unwrap_err().contains("for"));
         assert!(validate_explanation(&mk(serde_json::json!(["  "]), "s"), &ids).unwrap_err().contains("for"));
         assert!(validate_explanation(&mk(serde_json::json!(["bo tak"]), " "), &ids).unwrap_err().contains("summary"));

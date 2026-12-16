@@ -8,7 +8,10 @@ use std::io::Write;
 fuzz_target!(|data: &[u8]| {
     // parser czyta z pliku; jeden plik na proces fuzzera, w pamięci (tmpfs), nadpisywany przy każdej próbie
     let path = std::env::temp_dir().join(format!("nanshe-fuzz-dump-{}", std::process::id()));
-    { let mut f = std::fs::File::create(&path).unwrap(); f.write_all(data).unwrap(); }
+    {
+        let mut f = std::fs::File::create(&path).unwrap();
+        f.write_all(data).unwrap();
+    }
     if let Ok(d) = nanshe_dump::open(&path) {
         let _ = d.info();
         let _ = d.threads();

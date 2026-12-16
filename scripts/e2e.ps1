@@ -49,6 +49,7 @@ Check "shc" 1 "SHC,X-PRIV"
 Check "thread"   1 "THR-PRIV,X-PRIV"   # watek (wstrzymany) z adresem startu w pamieci bez pliku
 Check "stack-rx" 1 "THR-PRIV,X-PRIV"  # watek czeka w jadrze, stos wraca do kodu bez pliku (adres startu legalny)
 Check "stack-masked" 1 "THR-PRIV"    # jak wyzej, region RW z szumem: kod ukryty na czas uspienia
+Check "stack-spoof" 1 "STK-SPOOF"    # adres powrotu w module z pliku, przed ktorym nie ma instrukcji wywolania
 Check "inject"   1 "ENT-X,RWX,X-PRIV"
 # pokrycie odwijania stosow: w czystym procesie kazdy czekajacy watek jest odwiniety do dna i zaden nie wraca
 # poza moduly; w probce stack-rx obcy powrot jest policzony. Bez tego brak znalezisk nic by nie znaczyl.
@@ -72,7 +73,7 @@ Check "guard-hide" 1 "GUARD-X,X-PRIV"  # jak pe, ale za PAGE_GUARD: HDR slepy, G
 # red team: wstrzykniecie do warstwy LLM przez metadane
 Check "inject-map" 1 "X-MAP"         # instrukcja w nazwie mapowanego pliku
 
-# Probkи dynamiczne (pod przyszly --watch): skan w kazdej zgloszonej fazie; fazy czytane na biezaco
+# Probkи dynamiczne (dla trybu --watch): skan w kazdej zgloszonej fazie; fazy czytane na biezaco
 # z wyjscia probki, a skan wykonuje sie w stabilnym oknie miedzy wpisami.
 function Check-Phases($mode, $interval, $total, $want) {
     # Uwaga na nazwy: PowerShell nie rozroznia wielkosci liter, wiec lokalne $out NADPISALOBY parametr $Out.
@@ -107,6 +108,28 @@ function Check-Phases($mode, $interval, $total, $want) {
 $churnWant = @{ quiet = ""; "stage-rw" = ""; "stage-rx" = "X-PRIV"; hdr = "HDR,X-PRIV"; "armed-rwx" = "ENT-X,HDR,RWX,X-PRIV"; cleanup = "" }
 Check-Phases "churn" 3 40 $churnWant
 Check-Phases "sleepmask" 3 20 @{ armed = "X-PRIV"; masked = "" }
+
+# Obserwacja (--watch): sleepmask ma kod wykonywalny tylko w co drugiej fazie (fazy po 2 s). Skan powtarzany co
+# sekunde przez 7 s trafia na obie fazy: wynik ma X-PRIV, opis probkowania i region widziany w czesci probek.
+$wOut = Join-Path $Out "watch.out"
+$wProc = Start-Process -FilePath $S -ArgumentList @("sleepmask", "2", "60") -RedirectStandardOutput $wOut -PassThru -WindowStyle Hidden
+Start-Sleep -Milliseconds 700
+$wJson = Join-Path $Out "watch.json"
+cmd /c "`"$N`" scan --pid $($wProc.Id) --no-hashes --watch 7 --interval 1 --json `"$wJson`" 2> nul" | Out-Null
+$wRc = $LASTEXITCODE
+Stop-Process -Id $wProc.Id -Force -ErrorAction SilentlyContinue
+$wRes = "FAIL"; $wInfo = ""
+if (Test-Path $wJson) {
+    $w = Get-Content $wJson -Raw -Encoding UTF8 | ConvertFrom-Json
+    $part = @($w.sampling.regions | Where-Object { $_.seen -ge 1 -and $_.seen -lt $_.present })
+    $wInfo = "probki=$($w.sampling.samples) regiony widziane w czesci probek=$($part.Count)"
+    $anySeen = @($w.sampling.regions | Where-Object { $_.seen -ge 1 })
+    # seen < present zalezy od czasu (kod na przemian ukrywany), wiec tylko odnotowane
+    if ($wRc -eq 1 -and $w.sampling.samples -ge 5 -and $anySeen.Count -ge 1 -and (Flagged $wJson).tags -eq "X-PRIV") { $wRes = "OK" }
+    $wInfo = "probki=$($w.sampling.samples) tylko-w-czesci-probek=$($part.Count -ge 1)"
+}
+if ($wRes -ne "OK") { $script:fail = 1 }
+"watch (sleepmask): $wRes kod=$wRc $wInfo"
 
 cmd /c "`"$N`" scan --pid 3999996 > nul 2>&1"
 if ($LASTEXITCODE -eq 2) { "nieistniejacy pid: OK kod=2" } else { $fail = 1; "nieistniejacy pid: FAIL kod=$LASTEXITCODE (oczek. 2)" }

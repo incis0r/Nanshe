@@ -91,9 +91,25 @@ The most important `scan` options:
 | `--no-context` | without system context and the full region map |
 | `--no-hashes` | without file hashes |
 | `--max-region-mib N` | read limit for one region (default 64) |
+| `--jobs N` | number of processes scanned at the same time (default: the number of CPU cores, at most 8; 1 scans one after another). The result does not depend on it; working memory grows with it, each job holding at most one region |
+| `--watch S` | watch for S seconds: the scan is repeated every `--interval` seconds and the result is the union of the findings from all samples (see "Watching: several samples") |
+| `--interval S` | seconds between the starts of samples with `--watch` (default 2) |
 | `--heatmap` | entropy map of all regions that were read |
 
 `scan` exit codes: 0 no findings at or above the threshold, 1 there are findings, 2 error, 3 partial result without findings.
+
+### Watching: several samples
+
+One scan is one moment. Code that is executable only part of the time (an implant that removes the execute right from its memory while it sleeps, a payload unpacked for a moment) is missed when the moment is wrong. `nanshe scan --pid N --watch 30` or `nanshe scan --all --watch 60 --interval 10` repeats the scan and writes one result:
+
+- The result is the union of the findings. A region is described once, by the sample in which it scored highest; scores are neither recomputed nor added across samples.
+- The field `sampling` in the result gives the number of samples, the interval, the time span and, for every region with a finding, in how many samples it had one (`seen`) out of the samples in which its process was examined (`present`). The report repeats this under the region. A region seen in only some samples changes over time; just-in-time runtimes do that too, so this is information for the analyst and does not change the score.
+- A process is the pair of PID and program file. Its description (context, memory map, stack coverage) comes from the sample in which it weighed most, the latest one on a tie. Processes that ended during the watch stay in the result; the process list is read again for every sample, so new processes are examined too.
+- A sample that takes longer than the interval delays the next one. The first sample must succeed; an error in a later one (the watched process ended) stops the watch and the result holds what was collected. File hashes are computed once.
+- `nanshe vm` takes the same two options.
+- Limits: at most 1000 samples. Between samples nothing is observed, so code that is executable for less than the interval can still be missed; a shorter interval costs proportionally more reading. The process is still never stopped.
+
+Measured in the Linux container (2026-12-15): the `sleepmask` sample (code executable in every other 2-second phase) gave nothing in single scans taken in the hidden phase, while `--watch` caught `X-PRIV`; the per-region sample count reflects how many samples landed in the executable phase and varies with timing (observed between 4 of 9 and all samples).
 
 The most important `report` options: `--llm plik` or `--no-llm`, `--md`, `--pdf`, `--min`, `--kb katalog` (your own knowledge base).
 
@@ -281,7 +297,7 @@ The text has two layers. The description of each tag is understandable without a
 | Priority | When |
 |---|---|
 | P1 | a tag that a just-in-time (JIT) runtime does not explain (`THR-PRIV`, `HDR`, `MEMFD`, `GUARD-X`, `IMG-MOD` in a security module), or "high" severity in a process without such a runtime recognised |
-| P2 | "high" severity with a recognised runtime or without a memory map; "suspicious" severity in a program from outside the system directories; code from a world-writable directory (`X-TMP`) in a program from a system directory; a library forced by `LD_PRELOAD` or `LD_AUDIT` (P1 when the variable names a file from a world-writable directory that is mapped as executable) |
+| P2 | "high" severity with a recognised runtime or without a memory map; "suspicious" severity in a program from outside the system directories; code from a world-writable directory (`X-TMP`) in a program from a system directory; a return address on a thread stack that no call instruction precedes (`STK-SPOOF`); a library forced by `LD_PRELOAD` or `LD_AUDIT` (P1 when the variable names a file from a world-writable directory that is mapped as executable) |
 | P3 | the rest |
 
 After 0.1.0: a finding whose weight a detector has reduced below 30 (see "Reduced weights" in [linux.md](linux.md)) does not count towards P1, and processes of the same program with the same set of tags, priority and severity share one overview row ("+N" next to the PID) and one chapter ("and N similar").

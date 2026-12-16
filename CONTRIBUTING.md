@@ -26,6 +26,15 @@ cargo build --release -p nanshe-cli -p nanshe-samples --features nanshe-cli/llm
 powershell -ExecutionPolicy Bypass -File scripts\e2e.ps1 -Bin target\release -Out e2e-out
 ```
 
+Formatting and lints, required by continuous integration (line width and the two allowed lints are set in `rustfmt.toml` and the workspace `Cargo.toml`):
+
+```sh
+cargo fmt --all
+cargo clippy --workspace --all-targets --features nanshe-cli/llm -- -D warnings
+```
+
+Continuous integration also runs `cargo audit` (known vulnerabilities in dependencies) and the lints on Linux, Windows and macOS, because each system compiles its own backend.
+
 Continuous integration on GitHub runs the Linux unit and end-to-end tests in a container and the unit tests on Windows. It does not run the Windows end-to-end or installer tests, and it does not build `nanshe-cli` with the `vm` feature or exercise `nanshe vm` (that needs a KVM host with a running Windows guest; the unit tests of the `nanshe-vm` crate do run with the workspace); if your change touches Windows-specific code, say in the pull request how you tested it.
 
 ## What a good change looks like

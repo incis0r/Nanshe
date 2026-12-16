@@ -46,6 +46,17 @@
     "T1055 Process Injection"
    ],
    "tech": "Executable MEM_IMAGE region (SEC_IMAGE section) from a file in \\AppData\\Local\\Temp, \\AppData\\LocalLow\\Temp, \\Windows\\Temp, \\Users\\Public or \\$Recycle.Bin."
+  },
+  "STK-SPOOF": {
+   "name": "return address without a call",
+   "en": "a return address inside a module from a file with no call instruction before it (Windows x64): a frame that no call created, as in return address spoofing; anti-analysis protection in legitimate programs also produces it",
+   "meaning": "A thread waits in the system kernel and its call stack holds a return address into an ordinary module from a file with no call instruction before it. An ordinary function call always leaves the address right after itself, so the program did not create this frame in the usual way.",
+   "why": "Tools that hide where a call really came from place addresses from legitimate libraries on the stack, so that the stack looks ordinary to security tools. The simplest form of such a forgery uses an address that does not follow a call. Anti-analysis tricks in legitimate programs look the same (measured: one such library in 241 processes of the test host), which is why it matters whose module it is.",
+   "attack": [
+    "T1036 Masquerading",
+    "T1055 Process Injection"
+   ],
+   "tech": "The stack of a thread waiting in a kernel call is unwound from the exception tables of modules (x64). Every return address popped from the stack that lies in a module image must directly follow a call instruction (call rel32 or an indirect call); exception and APC frames are not checked. Forgeries in which every address was chosen to follow a call are not detected."
   }
  },
  "combos": [
@@ -238,6 +249,18 @@
     "do": "Extract code with no file using pe-sieve with shellcode detection turned on",
     "cmd": "pe-sieve64.exe /pid {pid} /shellc 1",
     "look": "Read the summary at the end: the line Implanted gives the number of implanted pieces; when it is above zero, the line Implanted shc below it gives the number of regions judged to be implanted code. Zero settles nothing, because the tool applies its own patterns. A value above zero confirms the finding independently: the tool then saves the regions as .shc files in the directory process_{pid}; keep that directory, compute the SHA256 hashes of the files and hand them over for analysis. In processes of Chromium-based browsers the tool may point at the same sandbox regions as the scanner."
+   }
+  ],
+  "STK-SPOOF": [
+   {
+    "do": "Establish whose module it is: check the digital signature and the hash of the file, replacing FILE with the file path from the memory region table",
+    "cmd": "Get-AuthenticodeSignature 'FILE' | Format-List Status,SignerCertificate ; Get-FileHash 'FILE'",
+    "look": "A module of anti-analysis protection, licence protection or game anti-cheat, with a valid signature of the program's vendor, is the benign case: such libraries break the ordinary stack layout on purpose. Be concerned if the address lies in a system library (ntdll.dll, kernel32.dll, kernelbase.dll) or in a module that has nothing to do with the waiting function."
+   },
+   {
+    "do": "Look at the stack of this thread in System Informer: process {pid}, Threads tab, double-click the thread with the number from the finding",
+    "cmd": "",
+    "look": "Compare the frame holding the address from the finding with its neighbours. In an ordinary stack every frame is a function that called the previous one. If the address points into the middle of an unrelated function and the frames below it do not form a sensible chain of calls, the stack was fabricated: take a dump of the process and look in it for code in memory not backed by a file."
    }
   ]
  },

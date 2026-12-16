@@ -46,6 +46,7 @@ The target is the guest name (the `guest=` value of QEMU's `-name` argument, whi
 | `--min info\|suspicious\|high` | threshold for printing and for the exit code (default `suspicious`) |
 | `--no-bytes` | without the byte preview in the result |
 | `--max-region-mib N` | read limit for one region (default 64) |
+| `--watch S`, `--interval S` | read the guest repeatedly for S seconds, every `--interval` seconds (default 2), and write the union of the findings; see "Watching: several samples" in the [version documentation](documentation-0.1.0.md). Not yet measured on a guest |
 
 The result has the same format as a live scan; the `source_type` field of each process is `vm`.
 

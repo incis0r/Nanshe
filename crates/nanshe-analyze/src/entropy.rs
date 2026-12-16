@@ -2,9 +2,13 @@
 use nanshe_core::PAGE;
 
 pub fn shannon(data: &[u8]) -> f32 {
-    if data.is_empty() { return 0.0; }
+    if data.is_empty() {
+        return 0.0;
+    }
     let mut hist = [0u32; 256];
-    for &b in data { hist[b as usize] += 1; }
+    for &b in data {
+        hist[b as usize] += 1;
+    }
     let n = data.len() as f64;
     let mut e = 0.0f64;
     for &c in hist.iter() {
@@ -25,8 +29,12 @@ pub fn page_stats(data: &[u8]) -> PageStats {
     let mut entropy = Vec::with_capacity(data.len() / PAGE + 1);
     let mut zero_pages = 0;
     for page in data.chunks(PAGE) {
-        if page.iter().all(|&b| b == 0) { zero_pages += 1; entropy.push(0.0); }
-        else { entropy.push(shannon(page)); }
+        if page.iter().all(|&b| b == 0) {
+            zero_pages += 1;
+            entropy.push(0.0);
+        } else {
+            entropy.push(shannon(page));
+        }
     }
     PageStats { entropy, zero_pages }
 }
@@ -34,9 +42,7 @@ pub fn page_stats(data: &[u8]) -> PageStats {
 /// Komórki mapy ciepła: max entropii stron w komórce, w dziesiątych częściach bita.
 pub fn heat_cells(page_entropy: &[f32], cell_bytes: u64) -> Vec<u8> {
     let per = ((cell_bytes as usize) / PAGE).max(1);
-    page_entropy.chunks(per)
-        .map(|c| (c.iter().cloned().fold(0.0f32, f32::max) * 10.0).round() as u8)
-        .collect()
+    page_entropy.chunks(per).map(|c| (c.iter().cloned().fold(0.0f32, f32::max) * 10.0).round() as u8).collect()
 }
 
 #[cfg(test)]
@@ -83,23 +89,46 @@ pub fn text_strings(data: &[u8], max: usize) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let push = |s: &str, out: &mut Vec<String>| {
         let t: String = s.chars().take(MAX_LEN).collect();
-        if t.len() >= MIN && plausible(&t) && !out.contains(&t) { out.push(t); }
+        if t.len() >= MIN && plausible(&t) && !out.contains(&t) {
+            out.push(t);
+        }
     };
     let printable = |b: u8| (0x20..0x7f).contains(&b);
     let mut cur = String::new();
     for &b in data {
-        if out.len() >= max { return out; }
-        if printable(b) { cur.push(b as char); } else { if cur.len() >= MIN { push(&cur, &mut out); } cur.clear(); }
+        if out.len() >= max {
+            return out;
+        }
+        if printable(b) {
+            cur.push(b as char);
+        } else {
+            if cur.len() >= MIN {
+                push(&cur, &mut out);
+            }
+            cur.clear();
+        }
     }
-    if cur.len() >= MIN { push(&cur, &mut out); }
+    if cur.len() >= MIN {
+        push(&cur, &mut out);
+    }
     // UTF-16LE: znak drukowalny, po nim bajt zerowy
     let mut cur = String::new();
     let mut i = 0;
     while i + 1 < data.len() && out.len() < max {
-        if printable(data[i]) && data[i + 1] == 0 { cur.push(data[i] as char); i += 2; }
-        else { if cur.len() >= MIN { push(&cur, &mut out); } cur.clear(); i += 1; }
+        if printable(data[i]) && data[i + 1] == 0 {
+            cur.push(data[i] as char);
+            i += 2;
+        } else {
+            if cur.len() >= MIN {
+                push(&cur, &mut out);
+            }
+            cur.clear();
+            i += 1;
+        }
     }
-    if cur.len() >= MIN && out.len() < max { push(&cur, &mut out); }
+    if cur.len() >= MIN && out.len() < max {
+        push(&cur, &mut out);
+    }
     out
 }
 

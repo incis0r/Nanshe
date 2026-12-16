@@ -18,7 +18,11 @@ use std::path::Path;
 
 /// Ciągły fragment pamięci procesu zapisany w pliku: adres, długość, przesunięcie w pliku.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Seg { pub vaddr: u64, pub len: u64, pub off: u64 }
+pub(crate) struct Seg {
+    pub vaddr: u64,
+    pub len: u64,
+    pub off: u64,
+}
 
 /// Wynik rozbioru nagłówków zrzutu (bez treści pamięci).
 #[derive(Debug, Default)]
@@ -38,12 +42,19 @@ pub(crate) struct Parsed {
 }
 
 /// Dostęp do pliku z kontrolą zakresu. Wszystkie odczyty nagłówków idą przez tę strukturę.
-pub(crate) struct Src { f: File, pub len: u64 }
+pub(crate) struct Src {
+    f: File,
+    pub len: u64,
+}
 
 impl Src {
     pub fn read(&mut self, off: u64, n: usize) -> Result<Vec<u8>> {
-        let end = off.checked_add(n as u64).filter(|e| *e <= self.len)
-            .ok_or_else(|| Error::Invalid(trf!("zrzut: odwołanie poza plik (przesunięcie {off:#x}, długość {n})", "dump: reference outside the file (offset {off:#x}, length {n})")))?;
+        let end = off.checked_add(n as u64).filter(|e| *e <= self.len).ok_or_else(|| {
+            Error::Invalid(trf!(
+                "zrzut: odwołanie poza plik (przesunięcie {off:#x}, długość {n})",
+                "dump: reference outside the file (offset {off:#x}, length {n})"
+            ))
+        })?;
         let _ = end;
         let mut b = vec![0u8; n];
         self.f.seek(SeekFrom::Start(off))?;
@@ -52,10 +63,18 @@ impl Src {
     }
 }
 
-pub(crate) fn u16le(b: &[u8], o: usize) -> Option<u16> { b.get(o..o + 2).map(|x| u16::from_le_bytes([x[0], x[1]])) }
-pub(crate) fn u32le(b: &[u8], o: usize) -> Option<u32> { b.get(o..o + 4).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]])) }
-pub(crate) fn u64le(b: &[u8], o: usize) -> Option<u64> { b.get(o..o + 8).map(|x| u64::from_le_bytes(x.try_into().expect("8 bajtów"))) }
-pub(crate) fn short() -> Error { Error::Invalid(tr!("zrzut: obcięta struktura nagłówka", "dump: truncated header structure").into()) }
+pub(crate) fn u16le(b: &[u8], o: usize) -> Option<u16> {
+    b.get(o..o + 2).map(|x| u16::from_le_bytes([x[0], x[1]]))
+}
+pub(crate) fn u32le(b: &[u8], o: usize) -> Option<u32> {
+    b.get(o..o + 4).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]))
+}
+pub(crate) fn u64le(b: &[u8], o: usize) -> Option<u64> {
+    b.get(o..o + 8).map(|x| u64::from_le_bytes(x.try_into().expect("8 bajtów")))
+}
+pub(crate) fn short() -> Error {
+    Error::Invalid(tr!("zrzut: obcięta struktura nagłówka", "dump: truncated header structure").into())
+}
 
 /// Największy nagłówek albo tablica, jaką czytamy do pamięci naraz.
 pub(crate) const MAX_TABLE: usize = 64 << 20;
@@ -79,20 +98,52 @@ pub struct Dump {
 pub fn open(path: &Path) -> Result<Dump> {
     let f = File::open(path)?;
     let meta = f.metadata()?;
-    if !meta.is_file() { return Err(Error::Invalid(tr!("zrzut nie jest zwykłym plikiem", "the dump is not a regular file").into())); }
+    if !meta.is_file() {
+        return Err(Error::Invalid(tr!("zrzut nie jest zwykłym plikiem", "the dump is not a regular file").into()));
+    }
     let mut src = Src { f, len: meta.len() };
-    let magic = src.read(0, 4).map_err(|_| Error::Invalid(tr!("plik za krótki na zrzut pamięci", "file too short to be a memory dump").into()))?;
+    let magic =
+        src.read(0, 4).map_err(|_| Error::Invalid(tr!("plik za krótki na zrzut pamięci", "file too short to be a memory dump").into()))?;
     let mut p = match magic.as_slice() {
         b"\x7fELF" => elfcore::parse(&mut src)?,
         b"MDMP" => minidump::parse(&mut src)?,
-        _ => return Err(Error::Unsupported(tr!("nieznany format zrzutu (obsługiwane: plik core ELF 64-bit, minidump Windows)", "unknown dump format (supported: 64-bit ELF core file, Windows minidump)").into())),
+        _ => {
+            return Err(Error::Unsupported(
+                tr!(
+                    "nieznany format zrzutu (obsługiwane: plik core ELF 64-bit, minidump Windows)",
+                    "unknown dump format (supported: 64-bit ELF core file, Windows minidump)"
+                )
+                .into(),
+            ))
+        }
     };
     p.segs.retain(|s| s.len > 0);
     p.segs.sort_by_key(|s| s.vaddr);
     p.regions.sort_by_key(|r| r.base);
-    if p.regions.len() > MAX_REGIONS { p.regions.truncate(MAX_REGIONS); }
-    let info = SourceInfo { os: p.os.into(), arch: p.arch, pid: p.pid, name: p.name, source_type: "dump".into(), exe: p.exe, exe_deleted: false, exe_verified: false };
-    Ok(Dump { info, regions: p.regions, segs: p.segs, threads: p.threads, regs: p.regs, file: RefCell::new(src.f), cmdline: p.cmdline, ppid: p.ppid, notes: p.notes })
+    if p.regions.len() > MAX_REGIONS {
+        p.regions.truncate(MAX_REGIONS);
+    }
+    let info = SourceInfo {
+        os: p.os.into(),
+        arch: p.arch,
+        pid: p.pid,
+        name: p.name,
+        source_type: "dump".into(),
+        exe: p.exe,
+        exe_deleted: false,
+        exe_verified: false,
+    };
+    Ok(Dump {
+        info,
+        regions: p.regions,
+        segs: p.segs,
+        threads: p.threads,
+        regs: p.regs,
+        file: RefCell::new(src.f),
+        cmdline: p.cmdline,
+        ppid: p.ppid,
+        notes: p.notes,
+    })
 }
 
 /// Czy w zrzucie jest treść pod danym adresem. `segs` muszą być posortowane po adresie:
@@ -109,27 +160,49 @@ pub(crate) fn range_at<T>(sorted: &[(u64, u64, T)], addr: u64) -> Option<&T> {
 }
 
 impl MemorySource for Dump {
-    fn info(&self) -> SourceInfo { self.info.clone() }
-    fn regions(&self) -> Result<Vec<Region>> { Ok(self.regions.clone()) }
-    fn threads(&self) -> Vec<ThreadInfo> { self.threads.clone() }
-    fn thread_regs(&self) -> ThreadSet { self.regs.clone() }
+    fn info(&self) -> SourceInfo {
+        self.info.clone()
+    }
+    fn regions(&self) -> Result<Vec<Region>> {
+        Ok(self.regions.clone())
+    }
+    fn threads(&self) -> Vec<ThreadInfo> {
+        self.threads.clone()
+    }
+    fn thread_regs(&self) -> ThreadSet {
+        self.regs.clone()
+    }
 
     /// Czyta tyle, ile zrzut zawiera od podanego adresu, także przez sąsiadujące fragmenty; kończy na pierwszej luce.
     fn read_at(&self, addr: u64, buf: &mut [u8]) -> Result<usize> {
         let mut done = 0usize;
         let mut f = self.file.borrow_mut();
         while done < buf.len() {
-            let a = match addr.checked_add(done as u64) { Some(a) => a, None => break };
+            let a = match addr.checked_add(done as u64) {
+                Some(a) => a,
+                None => break,
+            };
             // ostatni fragment zaczynający się nie dalej niż `a`
             let i = self.segs.partition_point(|s| s.vaddr <= a);
             let Some(s) = i.checked_sub(1).map(|i| self.segs[i]) else { break };
             let within = a - s.vaddr;
-            if within >= s.len { break; }
+            if within >= s.len {
+                break;
+            }
             let n = ((s.len - within).min((buf.len() - done) as u64)) as usize;
             f.seek(SeekFrom::Start(s.off + within))?;
-            match f.read(&mut buf[done..done + n]) { Ok(0) => break, Ok(k) => done += k, Err(e) => return Err(e.into()) }
+            match f.read(&mut buf[done..done + n]) {
+                Ok(0) => break,
+                Ok(k) => done += k,
+                Err(e) => return Err(e.into()),
+            }
         }
-        if done == 0 && !buf.is_empty() { return Err(Error::Access(trf!("zrzut nie zawiera pamięci pod adresem {addr:#x}", "the dump contains no memory at address {addr:#x}"))); }
+        if done == 0 && !buf.is_empty() {
+            return Err(Error::Access(trf!(
+                "zrzut nie zawiera pamięci pod adresem {addr:#x}",
+                "the dump contains no memory at address {addr:#x}"
+            )));
+        }
         Ok(done)
     }
 }
@@ -146,7 +219,11 @@ pub(crate) mod testutil {
             Tmp(p)
         }
     }
-    impl Drop for Tmp { fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); } }
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -158,11 +235,22 @@ mod tests {
         let dir = std::path::Path::new(&dir).join("dump");
         std::fs::create_dir_all(&dir).unwrap();
         for machine in [62u16, 183] {
-            let core = crate::elfcore::tests::core(machine, &[(0x40_0000, 0x2000, 5, vec![0x90; 0x800]), (0x7f00_0000_0000, 0x1000, 7, vec![1; 0x400])], &crate::elfcore::tests::sample_notes(machine, 0x40_0010, 0x7f00_0000_0100, 0x40_0100));
+            let core = crate::elfcore::tests::core(
+                machine,
+                &[(0x40_0000, 0x2000, 5, vec![0x90; 0x800]), (0x7f00_0000_0000, 0x1000, 7, vec![1; 0x400])],
+                &crate::elfcore::tests::sample_notes(machine, 0x40_0010, 0x7f00_0000_0100, 0x40_0100),
+            );
             std::fs::write(dir.join(format!("core-{machine}")), core).unwrap();
         }
-        let md = crate::minidump::tests::minidump(&[(0x10_0000, 0x1000, 0x40, 0x20000, Some(vec![0x90; 0x200])), (0x7ff0_0000_0000, 0x2000, 0x20, 0x1000000, Some(vec![0x4d, 0x5a, 0, 0]))],
-            &[(0x7ff0_0000_0000, 0x2000, "C:\\Windows\\System32\\a.dll")], &[(11, 0x10_0000)], 4321);
+        let md = crate::minidump::tests::minidump(
+            &[
+                (0x10_0000, 0x1000, 0x40, 0x20000, Some(vec![0x90; 0x200])),
+                (0x7ff0_0000_0000, 0x2000, 0x20, 0x1000000, Some(vec![0x4d, 0x5a, 0, 0])),
+            ],
+            &[(0x7ff0_0000_0000, 0x2000, "C:\\Windows\\System32\\a.dll")],
+            &[(11, 0x10_0000)],
+            4321,
+        );
         std::fs::write(dir.join("minidump"), md).unwrap();
     }
 

@@ -9,17 +9,31 @@ const IMG: u64 = 0x7ff0_0000_0000;
 const STACK: u64 = 0x10_0000;
 
 fuzz_target!(|data: &[u8]| {
-    if data.len() < 64 { return; }
+    if data.len() < 64 {
+        return;
+    }
     let w = |i: usize| u16::from_le_bytes([data[i], data[i + 1]]) as u64;
     let (head, rest) = data.split_at(8);
     let split = (w(6) as usize) % rest.len();
     let (image, stack) = rest.split_at(split);
-    let reg = |base: u64, size: usize, kind, backing: Option<&str>| Region { base, size: size as u64, prot: Prot::parse("r-x"), kind, backing: backing.map(Into::into), backing_deleted: false, label: None, readable: true };
+    let reg = |base: u64, size: usize, kind, backing: Option<&str>| Region {
+        base,
+        size: size as u64,
+        prot: Prot::parse("r-x"),
+        kind,
+        backing: backing.map(Into::into),
+        backing_deleted: false,
+        label: None,
+        readable: true,
+    };
     let regions = vec![reg(STACK, stack.len(), RegionKind::Private, None), reg(IMG, image.len(), RegionKind::Image, Some("a.dll"))];
     let mem = |a: u64, b: &mut [u8]| {
         let (base, m) = if a >= IMG { (IMG, image) } else { (STACK, stack) };
         match a.checked_sub(base).map(|o| o as usize) {
-            Some(o) if o <= m.len() && b.len() <= m.len() - o => { b.copy_from_slice(&m[o..o + b.len()]); true }
+            Some(o) if o <= m.len() && b.len() <= m.len() - o => {
+                b.copy_from_slice(&m[o..o + b.len()]);
+                true
+            }
             _ => false,
         }
     };

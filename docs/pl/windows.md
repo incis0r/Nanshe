@@ -117,6 +117,7 @@ Wydruk skanu podaje procesy od najwyższej wagi, regiony o tych samych znacznika
 | `ENT-X` | 20/30 | wysoka entropia w regionie wykonywalnym |
 | `HDR` | 40 | nagłówek PE (`MZ` + `PE\0\0`, niezerowe pole Machine, 1-96 sekcji) w regionie bez pliku: na początku strony w każdym regionie, a w regionach wykonywalnych także pod dowolnym przesunięciem |
 | `THR-PRIV` | 40 | adres startu wątku leży w pamięci bez pliku; albo (x64) wątek czeka w jądrze, a jego stos wywołań wraca do pamięci bez pliku (zob. „Stos wywołań wątków") |
+| `STK-SPOOF` | 30 | (x64) wątek czeka w jądrze, a na jego stosie wywołań jest adres powrotu do obrazu modułu, przed którym nie ma instrukcji wywołania: ramka, której nie utworzyło żadne wywołanie (zob. „Stos wywołań wątków") |
 | `IMG-MOD` | 10/40 | strony wykonywalnego, niezapisywalnego obrazu modułu nie są już współdzielone z plikiem (kopia przy zapisie); 40 dla `amsi.dll` i `wldp.dll`, 10 dla pozostałych |
 | `SHC` | 40/20/10 | wzorce kodu typowe dla shellcode'u w pamięci wykonywalnej, która nie pochodzi z pliku na dysku (pamięć anonimowa, `memfd`): ustalanie własnego adresu, bezpośrednie wywołanie jądra, prolog znanych etapów ładujących, na Windows także odczyt PEB, pętla skrótów nazw funkcji i kopia wejścia do jądra poza `ntdll`, także w postaci pośredniej (numer wywołania, a po nim skok przez rejestr albo pamięć do instrukcji `syscall` wewnątrz `ntdll`). 40 za dwie klasy albo jedną mocną, 20 za pojedynczą słabszą (sama nie przekracza progu), 10 za samą kopię wejścia do jądra w przeglądarce opartej na Chromium (robi to jej piaskownica). Bez obniżki dla środowisk JIT |
 
@@ -135,12 +136,14 @@ Adres startu wątku nie wystarcza, gdy kod przejmuje istniejący wątek albo cho
 | obraz modułu (cały stos) | nic |
 | pamięć wykonywalna bez pliku | `THR-PRIV` 40; w procesie z rozpoznanym środowiskiem JIT nic, bo tak wygląda zwykły wątek kodu zarządzanego |
 | pamięć niewykonywalna bez pliku | `THR-PRIV` 40, także w procesie z JIT: tak wygląda kod ukryty na czas uśpienia |
+| obraz modułu, pod adres, przed którym nie ma instrukcji wywołania | `STK-SPOOF` 30, priorytet P2: ramka wstawiona ręcznie |
 
 Jak to działa i czego nie robi:
 
 - Rejestry pochodzą z `GetThreadContext` bez wstrzymywania wątku; proces nie jest zatrzymywany ani zmieniany. Liczą się tylko wątki stojące tuż za instrukcją `syscall` w obrazie modułu, których adres instrukcji i wskaźnik stosu są takie same przed odwijaniem i po nim.
 - Odwijanie korzysta z tablic wyjątków (`.pdata`) czytanych z pamięci procesu i kończy się na pierwszej ramce poza obrazami. Dalszych ramek nie ocenia.
 - Wynik wątpliwy jest porzucany: brak tablicy, nieznana wersja informacji o odwijaniu, nieudany odczyt, adres w regionie własnego stosu wątku.
+- Każdy adres powrotu zdjęty ze stosu, który leży w obrazie modułu, musi stać tuż za instrukcją wywołania (`call rel32` albo `call` pośredni), bo tylko tak zostawia go zwykłe wywołanie. Adres, który tego nie spełnia, jest zgłaszany jako `STK-SPOOF`, a odwijanie tego wątku się kończy. Ramki wyjątków i APC wznawiają kod w dowolnym miejscu i nie są sprawdzane; gdy bajtów przed adresem nie da się odczytać, nic z tego nie wynika. Opis znaleziska podaje adres i osiem bajtów sprzed niego.
 - Ta sama kontrola działa na zrzucie procesu (rejestry ze strumienia `ThreadList` minidumpa) i przy odczycie gościa z hiperwizora (rejestry z jądra, zob. `docs/pl/hiperwizor.md`).
 
 **Pokrycie.** Brak znalezisk znaczy coś tylko wtedy, gdy stosy faktycznie przejrzano, dlatego wynik podaje to dla każdego procesu (pole `stacks`), a raport pokazuje w metryce i w opisie procesu („Stosy wątków"):
@@ -152,13 +155,16 @@ Jak to działa i czego nie robi:
 | `waiting` | wątki czekające w wywołaniu jądra (tylko one są odwijane) |
 | `complete` | stosy odwinięte do dna (zerowy adres powrotu pierwszej funkcji wątku), każda ramka w obrazie modułu |
 | `foreign` | stosy z adresem powrotu poza obrazami modułów |
+| `spoofed` | stosy z adresem powrotu do obrazu modułu, przed którym nie ma instrukcji wywołania (pole obecne tylko, gdy niezerowe) |
 | `abandoned` | stosy porzucone, z powodem: `no-table`, `table-read`, `unwind-info-read`, `unwind-info`, `stack-read`, `stack-bounds`, `frame-limit`, `register-unknown`, `moved`, `own-stack`, `outside-map`, `thread-limit` |
 
 Pomiar na stacji testowej (2026-11-25, skan na żywo, 229 procesów, 35 s): odczytano rejestry 1817 wątków, 408 nie odczytano; 1815 wątków czekało, 1773 stosy odwinięto do dna, 42 wracały poza moduły (wszystkie do pamięci wykonywalnej procesów z rozpoznanym środowiskiem JIT, więc bez zgłoszenia), żadnego nie porzucono. Żadnego zgłoszenia poza próbkami. To jeden pomiar na jednej stacji.
 
 Przyczyna 408 nieodczytanych wątków (ustalona 2026-11-27 osobnym odczytem na dwóch stacjach): były to wątki już zakończone, których obiekty istnieją, dopóki jakiś program trzyma ich uchwyt (na pierwszej stacji 430 z 431 wątków z błędem odczytu, na drugiej 193 ze 193; najwięcej w procesach usług). Taki wątek nie ma stosu do zbadania, więc licznik go już nie obejmuje. Ten sam skan po zmianie (228 procesów, 39 s): 1857 wątków odczytanych, 1 nieodczytany (`LsaIso.exe`, proces izolowany przez system), 1855 czekających, 1813 stosów odwiniętych do dna, 42 wracające poza moduły, żadnego porzuconego.
 
-Ograniczenia: sfałszowany stos (podstawione ramki wracające do obrazów modułów) omija tę kontrolę; kod wstrzyknięty do procesu z JIT, wracający do pamięci wykonywalnej, nie różni się od kodu środowiska; wątki działające w chwili skanu, procesy 32-bitowe i Linux nie są objęte. Na macOS (Apple Silicon) stosy są badane inną metodą, po łańcuchu ramek ([macos.md](macos.md)).
+Pomiar `STK-SPOOF` na stacji testowej (2026-12-15, skan na żywo, 241 procesów, 15 s przy skanie równoległym): 2095 wątków czekających, 2068 stosów odwiniętych do dna, 25 z powrotem poza moduły, 1 z adresem powrotu bez wywołania przed nim, 1 porzucony. To jedno trafienie leży w bibliotece zabezpieczającej przed analizą w programie firmy trzeciej (adres powrotu o bajt za instrukcją `call`, znana sztuczka zaciemniania); w procesach systemowych żadnego. Stąd waga na progu „podejrzane" i priorytet P2 z pierwszym krokiem „ustal, czyj to moduł". Jeden pomiar na jednym hoście.
+
+Ograniczenia: starannie sfałszowany stos (podstawione ramki, w których każdy adres powrotu stoi za instrukcją wywołania w obrazie modułu) omija tę kontrolę, łapana jest tylko postać prosta; kod wstrzyknięty do procesu z JIT, wracający do pamięci wykonywalnej, nie różni się od kodu środowiska; wątki działające w chwili skanu, procesy 32-bitowe i Linux nie są objęte. Na macOS (Apple Silicon) stosy są badane inną metodą, po łańcuchu ramek ([macos.md](macos.md)).
 
 ### Rezerwacja regionu ze znaleziskiem
 
@@ -201,6 +207,30 @@ Ograniczenia tej obniżki:
 - Kod wstrzyknięty do legalnego procesu .NET dziedziczy obniżkę. Prywatny region RWX o niskiej entropii spada wtedy z 60 do 20 punktów („info") i znika z domyślnego widoku; z wysoką entropią (30 punktów) albo z nagłówkiem obrazu (60) zostaje widoczny. `--min info` pokazuje wszystko.
 - Sprawdzany jest właściciel pliku programu, nie cała lista DACL: plik należący do Administratorów, ale zapisywalny dla wszystkich, przejdzie warunek. Podpis cyfrowy nie jest weryfikowany.
 - Programy spoza katalogów systemowych (np. Electron w profilu użytkownika) nie dostają obniżki, więc nadal są w wyniku.
+
+## Studium przypadku: techniki w pamięci na stacji roboczej
+
+`scripts/case-study-windows.ps1` odtwarza, za pomocą Windows PowerShell i wywołań funkcji pamięci Win32, techniki w pamięci, których szuka Nanshe. Każda technika zostaje podsadzona w osobnym procesie potomnym, obok prawdziwych procesów maszyny, po czym wszystkie procesy są skanowane raz:
+
+```powershell
+.\case-study-windows.ps1 -Nanshe C:\sciezka\nanshe.exe -OutDir C:\sciezka\wynik
+```
+
+Ładunki są nieszkodliwe: każdy wątek powstaje wstrzymany i nigdy nie rusza, a skopiowana binarka systemowa tylko czeka. Każdy proces potomny zapisuje adres początku regionu, który przydzielił, dzięki czemu wynik sprawdza się względem dokładnie tego regionu, który podsadzono, a nie względem całego procesu; podsadzone procesy są kończone, a skopiowana binarka usuwana na wyjściu, także wtedy, gdy sam skan zawiedzie.
+
+| # | Technika | Jak odtworzona | Znaleziska | Waga, punkty | ATT&CK |
+|---|---|---|---|---|---|
+| 1 | Shellcode przygotowany w pamięci prywatnej | 16 KiB zatwierdzone do zapisu i odczytu, wypełnione odczytem PEB i zalążkiem wywołania systemowego, następnie przełączone na odczyt i wykonanie, ze wstrzymanym wątkiem startującym w środku | `SHC`, `THR-PRIV`, `X-PRIV` | wysoka, 90 | T1055, T1620 |
+| 2 | Nagłówek modułu odwzorowany ręcznie | nagłówek PE (`MZ`, `PE\0\0`, typ maszyny i cztery sekcje) na bajtach o wysokiej entropii, następnie przełączony na odczyt i wykonanie | `HDR`, `ENT-X`, `X-PRIV` | wysoka, 60 | T1620, T1027 |
+| 3 | Zapisywalny i wykonywalny naraz | 16 KiB zatwierdzone do zapisu, odczytu i wykonania, wypełnione kodem | `RWX`, `X-PRIV` | informacyjna, 20 | T1055 |
+| 4 | Obraz modułu uruchomiony z katalogu tymczasowego | binarka systemowa skopiowana do `%TEMP%` i uruchomiona (tylko czeka) | `X-TMP` na obu jej regionach kodu | podejrzana, 30 | T1036 |
+| 5 | Uchylenie: ukryty kod, na który nic nie wskazuje | te same bajty ze wzorcami zostawione zapisywalne i nigdy nie uczynione wykonywalnymi | brak (pominięte) | - | - |
+
+Jeden przebieg (2026-12-15, Windows 11 x86_64, 250 procesów, jeden skan wszystkich, 11,8 s, wynik częściowy): wszystkie cztery techniki, które umieszczają lub uruchamiają kod, zostały znalezione, a wariant uchylający się został pominięty zgodnie z założeniem, bo Nanshe czyta pamięć wykonywalną.
+
+To, w jakim procesie stoi podsadzony region, waży więcej, niż się wydaje. Windows PowerShell nosi `clr.dll`, więc każdy podsadzony region dostaje znacznik `jit:dotnet` i obejmuje go ulga dla kodu tworzonego w locie. Dla regionu, który jest tylko zapisywalny i wykonywalny, ulga obniża wynik z 60 do 20 punktów, co stawia prawdziwą podsadzkę poniżej domyślnego progu; regiony, których dowodem jest wzorzec shellcode, adres startu wątku albo nagłówek w pamięci, nadal osiągają wagę wysoką. Te same kształty podsadzone w zwykłym programie osiągają od 60 do 90 punktów w zestawie testów na tej samej maszynie (`rwx` 90, `pe` 70, `shc` 70). Każdy proces PowerShella nosi też około 35 własnych regionów ze znaleziskami, pochodzących z kompilatora .NET i obniżonych tą samą ulgą. Przygotowanie zwykłego regionu zapisywalnego i wykonywalnego wewnątrz środowiska z listy dozwolonych jest więc najtańszym sposobem, by go wyciszyć, a przywraca go do widoku `--min info` albo `--regions`.
+
+Spośród 245 procesów, w których niczego nie podsadzono, 10 osiągnęło wagę podejrzaną lub wysoką: cztery procesy Microsoft Teams, pięć procesów jednego zewnętrznego asystenta i jeden `PhoneExperienceHost`. Jeden z procesów asystenta niósł `STK-SPOOF`, czyli adres powrotu na stosie wątku bez instrukcji wywołania przed nim. Żadnego z tych 10 nie zweryfikowano ręcznie, więc liczą się jako wyniki, które analityk by otworzył, a nie jako potwierdzone fałszywe alarmy. Tak jak w studium dla macOS tłem jest prawdziwa maszyna, więc przebieg nie jest odtwarzalny proces po procesie, a surowe pliki nie są wersjonowane.
 
 ## Znane ograniczenia i ślepe punkty
 

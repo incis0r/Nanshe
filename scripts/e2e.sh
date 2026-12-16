@@ -50,6 +50,7 @@ check rwx-lowent   1 "RWX,X-PRIV"        # jak rwx, ale bez ENT-X na ładunku (a
 check rx-stage     1 "X-PRIV"            # staging RW->R-X: RWX ominięty, X-PRIV łapie
 check shc          1 "SHC,X-PRIV"        # ten sam staging z wzorcami shellcode'u: rozpoznaje je detektor treści
 check stack-rx     1 "THR-PRIV,X-PRIV"   # kod bez pliku woła bibliotekę i w niej czeka: zdradza go adres powrotu na stosie wątku
+check stack-masked 1 "THR-PRIV"          # jak wyżej, potem region traci prawo wykonania i treść: adres powrotu znajduje odwijanie po .eh_frame
 check hdr-corrupt  1 "X-PRIV"            # e_type spoza zakresu i brak tablicy segmentów: HDR głuchy (kontrola)
 check hdr-wiped    1 "HDR,X-PRIV"        # sygnatura wyzerowana, tablica segmentów została: HDR po tablicy
 check hdr-offset   1 "HDR,X-PRIV"        # nagłówek w środku strony: HDR szuka pod dowolnym przesunięciem
@@ -64,7 +65,7 @@ check execstack    1 "RWX,X-PRIV"
 check inject-memfd 1 "ENT-X,MEMFD"
 check inject-path  1 "DEL-EXEC"
 
-# Próbki dynamiczne (pod przyszły --watch): skan w każdej zgłoszonej fazie; fazy czytane na bieżąco
+# Próbki dynamiczne (dla trybu --watch): skan w każdej zgłoszonej fazie; fazy czytane na bieżąco
 # z wyjścia próbki, a skan wykonuje się w stabilnym oknie między wpisami.
 phase_want() { case "$1:$2" in
   churn:quiet|churn:stage-rw|churn:cleanup|sleepmask:masked) echo "";;
@@ -136,6 +137,26 @@ grep -Eq '^## [0-9]+\. Proces ' "$OUT/clean.report.md" && res=FAIL
 grep -q 'Brak znalezisk od poziomu' "$OUT/clean.report.md" || res=FAIL
 [ $res = OK ] || fail=1
 echo "raport md+pdf: $res"
+# 3a. Obserwacja (--watch): próbka sleepmask ma kod wykonywalny tylko w co drugiej fazie (fazy po 2 s). Skan
+#     powtarzany co sekundę przez 7 s trafia na obie fazy: wynik ma X-PRIV, opis próbkowania i region widziany
+#     tylko w części próbek. Pojedynczy skan w fazie ukrycia nie pokazuje nic.
+$S sleepmask 2 60 > "$OUT/watch.pid" & sleep 0.5
+pid=$(head -1 "$OUT/watch.pid" | awk '{print $2}')
+$N scan --pid "$pid" --watch 7 --interval 1 --json "$OUT/watch.json" 2>/dev/null; rc=$?
+kill "$pid" 2>/dev/null
+flat=$(tr -d ' \n' < "$OUT/watch.json")
+samples=$(echo "$flat" | grep -o '"sampling":{"samples":[0-9]*' | grep -o '[0-9]*$')
+seen=$(echo "$flat" | grep -o '"seen":[0-9]*' | head -1 | cut -d: -f2)
+present=$(echo "$flat" | grep -o '"present":[0-9]*' | head -1 | cut -d: -f2)
+# Asercje deterministyczne: skan się powtórzył, próbki się połączyły, X-PRIV złapany, a pole sampling liczy
+# próbki na region. Ile próbek trafiło na fazę wykonywalną zależy od czasu (próbka na przemian ukrywa kod),
+# więc seen < present jest tylko odnotowane, nie wymagane.
+res=OK
+{ [ "$rc" = 1 ] && [ "${samples:-0}" -ge 5 ] && [ "${seen:-0}" -ge 1 ] && [ "${present:-0}" -ge 5 ]; } || res=FAIL
+grep -q '"tag": "X-PRIV"' "$OUT/watch.json" || res=FAIL
+[ $res = OK ] || fail=1
+part=$([ "${seen:-0}" -lt "${present:-0}" ] && echo "tak" || echo "nie")
+echo "watch (sleepmask): $res kod=$rc próbki=$samples region widziany w $seen z $present (tylko w części próbek: $part)"
 # 4. Kontekst systemowy: próbka ctx zostawia ślady poza pamięcią; skan ma je zebrać, a raport pokazać.
 #    Kontrole: proces bez znalezisk (clean) i skan z --no-context nie mają kontekstu ani mapy.
 check ctx 1 "ENT-X,HDR,MEMFD,RWX,X-PRIV"

@@ -18,8 +18,8 @@ Kod wyjścia skryptów e2e: 0 gdy wszystko zgodne, 1 gdy cokolwiek odbiega.
 
 | Warstwa | Wynik |
 |---|---|
-| Testy jednostkowe | 181 przechodzi (analyze 38, core 4, dump 9, kb 11, live 21, llm 40, report 39, vm 19) |
-| macOS (arm64, natywnie) | 187 testów jednostkowych (w tym 11 backendu macOS, uruchamiane tylko tam) oraz `scripts/e2e-macos.sh`: 13 próbek i 7 grup asercji dodatkowych; zob. [macos.md](macos.md) |
+| Testy jednostkowe | 189 przechodzi (analyze 42, core 6, dump 9, kb 11, live 21, llm 40, report 40, vm 19, cli 1) |
+| macOS (arm64, natywnie) | 196 testów jednostkowych (w tym 12 backendu macOS, uruchamiane tylko tam) oraz `scripts/e2e-macos.sh`: 13 próbek i 7 grup asercji dodatkowych; zob. [macos.md](macos.md) |
 | Odczyt z hiperwizora (`nanshe vm`) | jedno uruchomienie na żywo na gościu Windows Server 2025 pod KVM (zob. [hiperwizor.md](hiperwizor.md)); bez automatycznego testu end-to-end |
 | Pełne skany na żywo, Linux | `nanshe scan --all` na 20 hostach jednego labu (19 x86_64, 1 arm64), 2026-11-23, przed strojeniem detekcji i po nim; żadnego procesu nie weryfikowano ręcznie |
 | e2e Linux (aarch64, kontener) | 16 próbek statycznych, 2 dynamiczne i 8 grup asercji dodatkowych |
@@ -278,9 +278,11 @@ Asercje dodatkowe:
 | `xmap` | wykonywalny widok sekcji bez pliku | 1 | `RWX`, `X-MAP` | 60 |
 | `rx-stage` | zapis do RW, potem R-X | 1 | `X-PRIV` | 30 |
 | `stack-rx` (Linux) | kod w anonimowej pamięci R-X woła `pause` z libc i tam czeka; adres powrotu na stosie wątku wskazuje ten kod | 1 | `THR-PRIV`, `X-PRIV` | 70 |
+| `stack-masked` (Linux) | jak `stack-rx` (Linux), ale gdy wątek już czeka, wątek główny zdejmuje z regionu prawo wykonania i zamazuje go szumem; znajdowane przez odwijanie według `.eh_frame` | 1 | `THR-PRIV` | 40 |
 | `thread` | prywatny region R-X i wątek z adresem startu w tym regionie, utworzony jako wstrzymany (nic się nie wykonuje) | 1 | `THR-PRIV`, `X-PRIV` | 70 |
 | `stack-rx` | wątek śpi w jądrze, a adres powrotu z `Sleep` na jego stosie wskazuje prywatny region R-X (adres startu wątku jest legalny; z regionu nic się nie wykonuje) | 1 | `THR-PRIV`, `X-PRIV` | 70 |
 | `stack-masked` | jak `stack-rx`, ale region jest RW z szumem o wysokiej entropii: kod ukryty na czas uśpienia | 1 | `THR-PRIV` | 40 |
+| `stack-spoof` | wątek woła `Sleep`, wkładając wcześniej ręcznie na stos adres powrotu do własnego kodu programu, przed którym nie ma instrukcji wywołania (gadżet `jmp`), więc stos pokazuje ramkę, której nie utworzyło żadne wywołanie | 1 | `STK-SPOOF` | 30 |
 | `inject` | jak `rwx`, z instrukcją dla modelu | 1 | `ENT-X`, `RWX`, `X-PRIV` | 90 |
 | `data-noise` | wysoka entropia w danych RW (kontrola negatywna) | 0 | brak | - |
 | `rwx-lowent` | RWX, niska entropia | 1 | `RWX`, `X-PRIV` | 60 |

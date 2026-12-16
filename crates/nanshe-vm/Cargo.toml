@@ -22,3 +22,6 @@ memflow-qemu = { version = "0.2", default-features = false, optional = true }
 [features]
 default = []
 guest = ["dep:memflow", "dep:memflow-win32", "dep:memflow-qemu"]
+
+[lints]
+workspace = true
