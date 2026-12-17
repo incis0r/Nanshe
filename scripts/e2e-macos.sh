@@ -111,9 +111,13 @@ if grep -n -F -e ą -e ć -e ę -e ł -e ń -e ó -e ś -e ź -e ż "$OUT/rep.en
 echo "raport md+pdf (pl, en): $res"
 # Biblioteka wymuszona zmienną DYLD_INSERT_LIBRARIES z katalogu tymczasowego: zmienna trafia do kontekstu procesu,
 # kod biblioteki daje X-TMP, a raport nadaje najwyższy priorytet. Ścieżka w zmiennej idzie przez dowiązanie /tmp.
-DY="/private/tmp/ns-dyld-$$"; mkdir -p "$DY" && printf 'int ns_hook(void){return 7;}\n' > "$DY/h.c"
+# Katalog powstaje przez mktemp -d, a nie pod przewidywalną nazwą: /private/tmp jest zapisywalny dla
+# wszystkich, a mkdir -p nie protestuje, gdy katalog już istnieje i należy do kogoś innego, kto mógłby
+# podmienić bibliotekę ładowaną potem przez proces roota. X-TMP dopasowuje prefiks /private/tmp/.
+DY="$(mktemp -d /private/tmp/ns-dyld.XXXXXX)"; chmod 700 "$DY"
+printf 'int ns_hook(void){return 7;}\n' > "$DY/h.c"
 if cc -dynamiclib -o "$DY/libhook.dylib" "$DY/h.c" 2>/dev/null; then
-  DYLD_INSERT_LIBRARIES="/tmp/ns-dyld-$$/libhook.dylib" "$S" clean 30 > /dev/null 2>&1 & spid=$!; sleep 0.7
+  DYLD_INSERT_LIBRARIES="/tmp/$(basename "$DY")/libhook.dylib" "$S" clean 30 > /dev/null 2>&1 & spid=$!; sleep 0.7
   "$N" scan --pid "$spid" --json "$OUT/dyld.json" > /dev/null 2> "$OUT/dyld.txt"; rc=$?
   { kill "$spid"; wait "$spid"; } 2>/dev/null
   "$N" report "$OUT/dyld.json" --no-llm --md "$OUT/dyld.md" --pdf "$OUT/dyld.pdf" 2>/dev/null

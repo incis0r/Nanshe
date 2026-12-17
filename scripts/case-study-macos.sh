@@ -17,7 +17,7 @@ note() { echo "$1 $2 $3" >> "$PIDS"; } # kind (planted|evasive), label, pid
 planted_pids=""
 cleanup() {
     for p in $planted_pids; do kill "$p" 2>/dev/null || true; done
-    rm -rf "$WORK" /usr/local/ns-cs.* /private/tmp/ns-cs-tmp-* 2>/dev/null || true
+    rm -rf "$WORK" /usr/local/ns-cs.* /private/tmp/ns-cs-tmp.* /private/tmp/ns-cs-tmp-* 2>/dev/null || true
 }
 trap cleanup EXIT INT TERM
 
@@ -87,8 +87,14 @@ cc -O1 -pthread -o "$WORK/payload" "$WORK/payload.c"
 "$WORK/payload" macho & note planted macho-in-memory $!; planted_pids="$planted_pids $!"
 
 # --- 3. code executed from a world-writable directory (/private/tmp) (T1036)
-cp "$WORK/payload" "/private/tmp/ns-cs-tmp-updater"
-"/private/tmp/ns-cs-tmp-updater" run & note planted tmp-exec $!; planted_pids="$planted_pids $!"
+#        The planted files go into a fresh private directory, not under a fixed name: /private/tmp is
+#        writable by everyone, and a fixed path lets a local user pre-create it (a symlink makes root
+#        overwrite another file, an own file lets them swap the code root is about to run). The detector
+#        matches the /private/tmp/ prefix, so the scenario still counts as a world-writable location.
+TMPD="$(mktemp -d /private/tmp/ns-cs-tmp.XXXXXX)"
+chmod 700 "$TMPD"
+cp "$WORK/payload" "$TMPD/updater"
+"$TMPD/updater" run & note planted tmp-exec $!; planted_pids="$planted_pids $!"
 
 # --- 4. a library forced into an ordinary program from a temporary directory (DYLD_INSERT_LIBRARIES, T1574.006).
 #        The victim must not have a hardened runtime, otherwise the system ignores the variable; a system program
@@ -97,13 +103,13 @@ cat > "$WORK/hook.c" <<'EOF'
 __attribute__((constructor)) static void init(void) {}
 int ns_hook(void) { return 7; }
 EOF
-cc -dynamiclib -o "/private/tmp/ns-cs-tmp-libhook.dylib" "$WORK/hook.c"
+cc -dynamiclib -o "$TMPD/libhook.dylib" "$WORK/hook.c"
 cat > "$WORK/victim.c" <<'EOF'
 #include <unistd.h>
 int main(void) { pause(); return 0; }
 EOF
 cc -O1 -o "$WORK/victim" "$WORK/victim.c"
-DYLD_INSERT_LIBRARIES="/private/tmp/ns-cs-tmp-libhook.dylib" "$WORK/victim" &
+DYLD_INSERT_LIBRARIES="$TMPD/libhook.dylib" "$WORK/victim" &
 note planted dyld-insert $!; planted_pids="$planted_pids $!"
 
 # --- 5. a sleeping implant that hides its code: the thread sleeps in a library call made from anon code, then the

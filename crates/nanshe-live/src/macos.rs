@@ -722,7 +722,6 @@ pub(crate) fn parse_procargs_env(b: &[u8]) -> Vec<(String, String)> {
     rest[at..]
         .split(|c| *c == 0)
         .skip(argc.min(4096))
-        .take_while(|kv| !kv.is_empty())
         .take(MAX_ENV_VARS)
         .filter_map(|kv| {
             let kv = String::from_utf8_lossy(kv);
@@ -1127,13 +1126,15 @@ mod tests {
         assert_eq!(parse_procargs(&[]), None);
         // środowisko stoi za argumentami; zbierane są tylko zmienne programu ładującego
         let mut e = vec![2u8, 0, 0, 0];
-        e.extend(b"/bin/x\0\0\0x\0-a\0PATH=/bin\0TOKEN=tajne\0DYLD_INSERT_LIBRARIES=/tmp/evil.dylib\0DYLD_LIBRARY_PATH=/tmp\0\0DYLD_INSERT_LIBRARIES=/po/koncu\0");
+        e.extend(b"/bin/x\0\0\0x\0-a\0PATH=/bin\0TOKEN=tajne\0DYLD_INSERT_LIBRARIES=/tmp/evil.dylib\0DYLD_LIBRARY_PATH=/tmp\0\0DYLD_INSERT_LIBRARIES=/za/pustym\0");
         assert_eq!(
             parse_procargs_env(&e),
             vec![
                 ("DYLD_INSERT_LIBRARIES".to_string(), "/tmp/evil.dylib".to_string()),
-                ("DYLD_LIBRARY_PATH".to_string(), "/tmp".to_string())
-            ]
+                ("DYLD_LIBRARY_PATH".to_string(), "/tmp".to_string()),
+                ("DYLD_INSERT_LIBRARIES".to_string(), "/za/pustym".to_string())
+            ],
+            "pusty wpis nie kończy przeglądu: dyld bierze środowisko z tablicy wskaźników, więc zmienna za nim też działa"
         );
         // argument o postaci zmiennej nie jest środowiskiem
         assert!(parse_procargs_env(b"\x01\0\0\0/bin/x\0DYLD_INSERT_LIBRARIES=/a\0\0").is_empty());

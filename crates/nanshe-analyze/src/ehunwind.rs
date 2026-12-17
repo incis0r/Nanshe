@@ -25,6 +25,11 @@ const MAX_STACK_SPAN: u64 = 64 << 20;
 const MAX_SAVED_STATES: usize = 16;
 /// Ile modułów wstecz szukamy początku pliku ELF od regionu z kodem.
 const MAX_MODULE_REGIONS: usize = 32;
+
+/// Budżet pamięci podręcznej jednego odwijacza. Badany proces może spreparować tablice tak, by każda
+/// ramka wskazywała inny CIE, a wątków bywają setki; bez limitu pamięć rosłaby wraz z ich liczbą.
+const MAX_CACHED_ENTRIES: usize = 4096;
+const MAX_CACHED_BYTES: usize = 4 << 20;
 /// Liczba śledzonych rejestrów DWARF (x86_64: 0-16, aarch64: 0-31); reguły dla dalszych są pomijane.
 const NREG: usize = 34;
 const PT_LOAD: u32 = 1;
@@ -468,6 +473,7 @@ pub struct Unwinder<'a> {
     tables: HashMap<u64, Option<Table>>,
     cies: HashMap<u64, Option<Cie>>,
     rows: HashMap<u64, Result<Row, &'static str>>,
+    cached_bytes: usize,
 }
 
 impl<'a> Unwinder<'a> {
@@ -480,7 +486,7 @@ impl<'a> Unwinder<'a> {
         } else {
             return None;
         };
-        Some(Unwinder { mem, regions, arch, tables: HashMap::new(), cies: HashMap::new(), rows: HashMap::new() })
+        Some(Unwinder { mem, regions, arch, tables: HashMap::new(), cies: HashMap::new(), rows: HashMap::new(), cached_bytes: 0 })
     }
 
     fn region_index(&self, addr: u64) -> Option<usize> {
@@ -584,7 +590,9 @@ impl<'a> Unwinder<'a> {
             return r.clone();
         }
         let r = self.row_uncached(base, pc);
-        self.rows.insert(pc, r.clone());
+        if self.rows.len() < MAX_CACHED_ENTRIES {
+            self.rows.insert(pc, r.clone());
+        }
         r
     }
 
@@ -611,7 +619,13 @@ impl<'a> Unwinder<'a> {
             Some(c) => c.clone(),
             None => {
                 let parsed = cie(mem, cie_addr);
-                self.cies.insert(cie_addr, parsed.clone());
+                // Przy wyczerpanym budżecie CIE jest nadal rozbierany, tylko nie trafia do pamięci
+                // podręcznej: wynik się nie zmienia, rośnie jedynie koszt powtórnego rozbioru.
+                let cost = parsed.as_ref().map_or(0, |c| c.init.len());
+                if self.cies.len() < MAX_CACHED_ENTRIES && self.cached_bytes + cost <= MAX_CACHED_BYTES {
+                    self.cached_bytes += cost;
+                    self.cies.insert(cie_addr, parsed.clone());
+                }
                 parsed
             }
         };
